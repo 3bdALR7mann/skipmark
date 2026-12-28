@@ -92,13 +92,13 @@ namespace SkipMark.Emby
 
         public CaptionItem FindCaption { get; set; }
 
-        [Title("Openings", "المقدمات")]
-        [Help("Marks the start and the end of the opening. Needs at least three episodes of the season.",
-            "يعلّم بداية المقدمة ونهايتها. يحتاج ثلاث حلقات من الموسم على الأقل.")]
+        [Title("Skip the opening", "تخطي المقدمة")]
+        [Help("On = SkipMark marks the opening. Needs at least three episodes of the season. Off = SkipMark leaves openings alone and Emby's own intro markers stay as they are.",
+            "شغّال = SkipMark يعلّم المقدمة، ويحتاج ثلاث حلقات من الموسم على الأقل. مطفي = ما يلمس المقدمات، وتبقى علامات Emby نفسه مثل ما هي.")]
         public bool Intros { get; set; } = true;
 
-        [Title("End credits", "تتر النهاية")]
-        [Help("Marks where the end credits begin.", "يعلّم وين يبدأ تتر النهاية.")]
+        [Title("Skip the end credits", "تخطي تتر النهاية")]
+        [Help("On = SkipMark marks where the end credits begin. Off = it leaves them alone.", "شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يلمسه.")]
         public bool Credits { get; set; } = true;
 
         [Title("Movies too", "الأفلام أيضًا")]
