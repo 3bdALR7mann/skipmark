@@ -2,6 +2,7 @@
 
 Audio matching is good to a second or two; the eye notices the cut. Reads a few seconds of video around the boundary.
 """
+import cv2
 import numpy as np
 
 import media
@@ -21,6 +22,21 @@ def lettered(path, start, length, fps=FPS):
     Read larger than the rest: small credits on black vanish at 64 x 36."""
     return np.array([0 if (f >= LETTERING).sum() < 3 else 1 if np.percentile(f, 90) < 28 else 2
                      for f in media.frames(path, start, length, fps, 160, 90, gray=True, bars=True)], dtype=np.int8)
+
+
+def dark_scene(path, start, end):
+    """Second at which a scene in the dark follows a card on black, or None. start: the last second known to belong to the card.
+    lettered() takes such a scene for lettering on black. But the black behind a card stays as it is, and behind a scene it is brighter."""
+    lo = max(0.0, start - 2)
+    base = np.array([float(np.median(f)) for f in media.frames(path, lo, end - lo, FPS, 160, 90, gray=True, bars=True)])
+    known = int((start - lo) * FPS) - FPS // 2
+    if known < FPS // 2 or len(base) < known + FPS:
+        return None
+    card = float(np.median(base[:known]))
+    if card > 8:
+        return None
+    up = base >= card + 4
+    return next((lo + k / FPS for k in range(known, len(up) - FPS + 1) if up[k:k + FPS].all()), None)
 
 
 def after_cards(lit, others, ref, end):
@@ -57,8 +73,22 @@ def after_cards(lit, others, ref, end):
     return ref if last is None else last, end
 
 
+def inside(f):
+    """The frame without the black bars around the picture, or the one bar on one side of it. They only show around a picture whose own
+    black is raised: in any other frame the dark rows can be part of the scene, so it stays as it is."""
+    whole = f = np.asarray(f, np.float32)
+    for _ in range(2):
+        used = np.nonzero(f.max(1) > 4)[0]
+        if len(used):
+            f = f[used[0]:used[-1] + 1]
+        f = f.T
+    return np.ascontiguousarray(f) if np.median(f) > 4 and f.size >= whole.size / 2 else whole
+
+
 def events(f):
     """Return (cut indexes, black runs as (first black, first non-black))."""
+    if not len(f):
+        return [], []
     diff = np.concatenate([[0.0], np.abs(np.diff(f, axis=0)).mean(axis=(1, 2))])
     cuts = []
     for i in range(1, len(f)):
@@ -68,6 +98,92 @@ def events(f):
     black = np.percentile(f.reshape(len(f), -1), 98, axis=1) < 28
     edges = np.nonzero(np.diff(np.concatenate([[False], black, [False]]).astype(np.int8)))[0]
     return cuts, [(int(a), int(b)) for a, b in zip(edges[::2], edges[1::2]) if b - a >= 3]
+
+
+def same_moment(path, since, at, why, pairs, until):
+    """Does the picture go away at the same moment in the neighbours too? Then what this episode shows alone between `since` and that
+    moment is the card with its name, made to the length of the music. The first scene of a story does not end at the same moment in
+    several episodes. Two neighbours and two thirds of them must agree.
+    why: "black" (a black gap ends at `at`) or "cut". Of a black gap the beginning counts: the first scene can start in the dark, so
+    its end differs. pairs: (file, shift) of the neighbours. until: the card must be gone by then, because the music is over."""
+    if len(pairs) < 2 or why not in ("black", "cut") or not 1 <= at - since <= 8:
+        return False
+    ref, play = (at - since) * FPS, (0.35 if why == "black" else 0.2) * FPS
+
+    def look(f, shift):
+        """(first, last) frame of every black gap or cut from a second after `since` on; nothing when several shots come before `at`."""
+        if since + shift < 0:
+            return []
+        cuts, blacks = events(frames(f, since + shift, at - since + 2))
+        if why == "cut":
+            blacks = [] if any(1.2 * FPS < c < ref - FPS / 2 for c in cuts) else [(c, c) for c in cuts]
+        return [(a, b) for a, b in blacks if a >= FPS]
+    moment = next((a for a, b in look(path, 0.0) if a - play <= ref <= b + play), None)
+    if moment is None or since + moment / FPS > until:
+        return False
+    votes = sum(any(abs(a - moment) <= play for a, _ in look(f, shift)) for f, shift in pairs)
+    return votes >= 2 and 3 * votes >= 2 * len(pairs)
+
+
+def shared_card(path, t, pairs, fps=4, longest=32):
+    """The titles end at `t`. When a card with lettering on black follows at once, in the neighbours too (the name of the episode, a
+    quotation), return the second at which this episode has read it out, else None. How long it stays differs with the length of the
+    text, so the card is followed here as long as it does not change. Other lettering after it (a date) is story."""
+    if len(pairs) < 2:
+        return None
+    fs = [f.astype(np.float32) for f in media.frames(path, t, longest, fps, 160, 90, gray=True, bars=True)]
+    kinds = [0 if (f >= LETTERING).sum() < 3 else 1 if np.percentile(f, 90) < 28 else 2 for f in fs]
+    first = next((k for k, v in enumerate(kinds[:2 * fps]) if v), None)
+    if first is None or first + 2 * fps >= len(fs) or kinds[first] != 1:
+        return None
+    card = fs[first + fps]
+
+    def plain(f):
+        """A scene in the dark has a background that is not plain."""
+        return np.percentile(f, 75) - np.percentile(f, 25) <= 3
+    if not plain(card):
+        return None
+
+    def same(f):
+        a, b = card - card.mean(), f - f.mean()
+        return (a * b).mean() >= 0.8 * max(float(a.std() * b.std()), 1e-6)
+
+    def grown(f):
+        """The same lettering with more letters: a title can build up one letter after the other."""
+        lit = card >= LETTERING
+        return (lit & (f >= LETTERING)).sum() >= 0.8 * lit.sum()
+    quiet = cv2.dilate((card >= LETTERING).astype(np.uint8), np.ones((9, 9), np.uint8)) == 0
+    still, raised = cv2.blur(card, (5, 5)), float(np.median(card)) >= 8
+
+    def moves(f):
+        """Something darker than the background passes: a scene with a light in it, not a card."""
+        gone = still - cv2.blur(f, (5, 5))
+        return raised and float((quiet & (gone - np.median(gone) > 6)).mean()) > 0.01
+
+    def holds(k):
+        return k < len(fs) and kinds[k] == 1 and plain(fs[k])
+    end = first + fps
+    while end < len(fs) and kinds[end] == 1 and (holds(end) or holds(end + 1)) and not moves(fs[end]):      # one bad reading is no end
+        if not same(fs[end]):
+            if end - first > 3 * fps or not grown(fs[end]):
+                break
+            card = fs[end]
+        end += 1
+    if end >= len(fs) or end - first < 1.5 * fps:                  # it never goes, or it is only a flash
+        return None
+    votes, fine = 0, 3 * fps                                       # the black before the card can be a second or two longer there, or
+    hold = fine * 5 // 4                                           # so short that only a close reading sees it
+    for f, shift in pairs:
+        if t + shift >= 1:                                         # their card must come up here too: one that was already there is
+            theirs = lettered(f, t + shift - 1, 7, fine) == 1      # the longer name of their episode, and says nothing about this card
+            votes += any(theirs[k:k + hold].all() and not theirs[k - 2:k].any() and -3 <= k / 3 - fps - first <= 10
+                         for k in range(2, len(theirs) - hold + 1))
+    if votes < 2 or 3 * votes < 2 * len(pairs):
+        return None
+    black = end
+    while black < len(fs) and kinds[black] == 0 and black - end < LONG_BLACK // FPS * fps:
+        black += 1
+    return t + black / fps
 
 
 def opening_edge(path, t, kind, duration, exact=False, pairs=()):
@@ -123,6 +239,38 @@ def opening_edge(path, t, kind, duration, exact=False, pairs=()):
     return (lo + min(near)[1] / FPS, "cut") if near else (t, plain)
 
 
+def dim_scene(fs):
+    """A scene in the dark, not black: its brighter parts stand out from the rest. Real black is the same all over, at any level."""
+    return len(fs) > 0 and float(np.median([np.percentile(f, 98) - np.median(f) for f in fs])) > 10
+
+
+def before_card(f, a, b):
+    """The part of a black stretch in front of the lettering that comes up in it. Small names on black are part of the stretch, and
+    they stand out like the brighter parts of a dark scene."""
+    level = np.percentile(f[a:b].reshape(b - a, -1), 98, axis=1)
+    low = int(level.argmin())
+    up = next((k for k in range(low, b - a) if level[k] > level[low] + 5), b - a)
+    return f[a:a + up]
+
+
+def faded_out(f, a, b):
+    """The last picture goes on fading for a moment after it counts as black: the frame at which nothing of it is left."""
+    level = np.percentile(f[a:b].reshape(b - a, -1), 98, axis=1)
+    return a + next(k for k in range(b - a) if level[k] <= level.min() + 2)
+
+
+def fade_in(path, t, back=1.5):
+    """`t` is where a black gap ends. A first scene that comes up slowly is already there a little earlier, too dark to count: go back
+    to the last frame that is still plain. Without a plain frame close by it stays."""
+    lo = max(0.0, t - back)
+    uneven = [float(np.percentile(x, 75) - np.percentile(x, 25)) >= 2
+              for x in media.frames(path, lo, t - lo, FPS, 160, 90, gray=True, bars=True)]
+    k = len(uneven)
+    while k > 0 and uneven[k - 1]:
+        k -= 1
+    return lo + k / FPS if 0 < k < len(uneven) else t
+
+
 def snap(path, t, kind, duration):
     """kind: 'start' or 'end'. Return (time, reason)."""
     before, after = (3.0, 4.0) if kind == "start" else (2.5, 6.0)
@@ -133,6 +281,7 @@ def snap(path, t, kind, duration):
     if len(f) < FPS:
         return t, "audio"
     cuts, blacks = events(f)
+    blacks = [(faded_out(f, a, b), b) for a, b in blacks if not dim_scene(before_card(f, a, b))]
     ref = (t - lo) * FPS
     options = []
     for a, b in blacks:

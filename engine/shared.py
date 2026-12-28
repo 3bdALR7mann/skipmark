@@ -10,7 +10,7 @@ import numpy as np
 
 import media
 from intro import STEP, compare
-from refine import lettered
+from refine import FPS as FINE, dim_scene, events, frames, lettered
 
 FPS, W, H = 5, 64, 36
 PLAY = 2                         # frames of play when lining up two episodes (one audio step is 0.12 s)
@@ -20,6 +20,7 @@ LEAD = 15                        # seconds looked at before the shared music sta
 LONGEST = 240                    # seconds of picture read at most
 FLAT = 4.0                       # grey spread below which a frame is plain (black)
 PARTNERS = 3
+DRIFT = 3                        # seconds the closing picture may be away from the shared sound
 OPEN_FPS = 10                    # openings are cut faster than closing titles, so they are read more often
 
 
@@ -56,16 +57,20 @@ def first_equal(same, fps=FPS):
     return None
 
 
-def black_before(clip, slack=2):
+def black_before(clip, slack=2, after=()):
     """How many frames before the end of the clip its closing black gap begins, 0 without one.
-    slack: the picture that follows the gap may already be in the last frames."""
-    dark = [np.percentile(f, 98) < 28 for f in clip[::-1]]
-    n = next((k for k, d in enumerate(dark[:slack + 1]) if d), None)
-    if n is None:
+    slack: the picture that follows the gap may already be in the last frames.
+    after: the frames that follow the clip. A last shot in the dark is brighter than the black in them, and it is story."""
+    level = [float(np.percentile(f, 98)) for f in clip[::-1]]
+    first = next((k for k, v in enumerate(level[:slack + 1]) if v < 28), None)
+    if first is None:
         return 0
-    while n < len(dark) and dark[n]:
+    low = min([level[first]] + [float(np.percentile(f, 98)) for f in after])
+    n = first
+    while n < len(level) and level[n] < 28 and level[n] <= low + 5:
+        low = min(low, level[n])
         n += 1
-    return n
+    return n if n > first and not dim_scene(clip[len(clip) - n:len(clip) - first]) else 0
 
 
 def line_up(me, near, guess):
@@ -85,28 +90,30 @@ def line_up(me, near, guess):
 
 
 def equal_frames(path, pairs, lo, length, fps=FPS, soft=False):
-    """For each (file, shift): which frames from `lo` on show the same picture in both episodes."""
+    """For each (file, shift): which frames from `lo` on show the same picture in both episodes. Empty for a neighbour that has
+    too little there, so the answers stay in the order of the pairs."""
     play = PLAY * fps // FPS
     ready = soften if soft else np.asarray
-    wanted = [(path, lo, length)] + [(f, lo + shift - PLAY / FPS, length + 2 * PLAY / FPS) for f, shift in pairs if lo + shift - PLAY / FPS >= 0]
+    asked = [k for k, (_, shift) in enumerate(pairs) if lo + shift - PLAY / FPS >= 0]
+    wanted = [(path, lo, length)] + [(pairs[k][0], lo + pairs[k][1] - PLAY / FPS, length + 2 * PLAY / FPS) for k in asked]
     with ThreadPoolExecutor(len(wanted)) as pool:          # all episodes are read side by side
         mine, *others = pool.map(lambda w: ready(grab(*w, fps)), wanted)
-    out = []
-    for other in others:
+    out = [np.zeros(0, bool)] * len(pairs)
+    for k, other in zip(asked, others):
         n = min(len(mine), len(other) - 2 * play)
         if n >= HOLD * fps:
-            out.append(np.any([alike(mine[:n], other[p:p + n], any_tone=soft) for p in range(2 * play + 1)], axis=0))
+            out[k] = np.any([alike(mine[:n], other[p:p + n], any_tone=soft) for p in range(2 * play + 1)], axis=0)
     return out
 
 
-def opening_pairs(a, near, at):
-    """[(file, shift)] for the neighbours that share the sound around second `at`. near: (file, fingerprint)."""
+def opening_pairs(a, near, at, most=PARTNERS):
+    """[(file, shift)] for the neighbours that share the sound around second `at`, `most` at the most. near: (file, fingerprint)."""
     out = []
     for f, b in near:
         fit = [(e - s, s2 - s) for (s, e), (s2, _) in zip(*compare(a, b)) if s * STEP - 4 <= at <= e * STEP + 4]
         if fit:
             out.append((f, max(fit)[1] * STEP))
-        if len(out) == PARTNERS:
+        if len(out) == most:
             break
     return out
 
@@ -125,7 +132,7 @@ def opening_start(path, at, pairs):
     lo = max(0.0, at - 8)
     firsts = [first_equal(same, OPEN_FPS) for same in equal_frames(path, pairs, lo, at + 10 - lo, OPEN_FPS, soft=True)]
     found = agreed([lo + k / OPEN_FPS for k in firsts if k is not None], len(pairs))
-    return found if found is not None and found <= at + 4.5 else None
+    return found if found is not None and found <= at + 4.5 else None      # later: names of its own can stand there, so the sound decides
 
 
 def last_equal(same, fps=FPS, near=None):
@@ -201,12 +208,93 @@ def black_until(path, start, end):
     return int((lettered(path, start + 0.3, end - start - 0.3, FPS) == 2).sum()) <= 1
 
 
-def same_opening(path, start, end, pairs):
-    """Does the shared sound come with the same picture? Music that returns under a different scene in every episode is story."""
+def same_opening(path, start, end, pairs, asked=0):
+    """The neighbours that show the same picture with the shared sound, or [] when this is no opening: music that returns under a
+    different scene in every episode is story. Two must agree. A season can have two versions of its opening, so when the closest
+    neighbours do not agree the others are asked too. One is enough for a version that only two episodes have, but then the picture
+    must be the same for half of the time and nearly all neighbours must share half a minute of sound.
+    asked: how many neighbours the sound was compared with."""
     half = min(end - start, 40.0) / 2
     middle = (start + end) / 2
-    shares = [float(same.mean()) for same in equal_frames(path, pairs, middle - half, 2 * half, soft=True)]
-    return sum(v >= 0.25 for v in shares) >= 2
+    pairs = [(f, shift) for f, shift in pairs if middle - half + shift - PLAY / FPS >= 0]      # equal_frames() leaves the others out
+    agree, best = [], 0.0
+    for k in range(0, len(pairs), PARTNERS):               # a few at a time: most openings are settled by the first ones
+        part = pairs[k:k + PARTNERS]
+        for (f, _), same in zip(part, equal_frames(path, part, middle - half, 2 * half, soft=True)):
+            share = float(same.sum()) / max(len(same), 2 * half * FPS)      # of what was asked for, not of the little a short file has
+            best = max(best, share)
+            if share >= 0.25:
+                agree.append(f)
+        if len(agree) >= 2:
+            return agree
+    return agree if best >= 0.5 and end - start >= 30 and len(pairs) >= max(5, 0.8 * asked) else []
+
+
+def side_by_side(path, pairs, lo, length):
+    """(small pictures of this file, [((file, shift), frames in front, pictures)]). The neighbours are read DRIFT seconds wider on both sides, so one
+    reading serves in_step() and drifted()."""
+    pads = [int(min(DRIFT, lo + shift) * FPS + 1e-6) for _, shift in pairs]        # frames there are in front, less at the start of a file
+    wanted = [(path, lo, length)] + [(f, lo + shift - pad / FPS, length + pad / FPS + DRIFT) for (f, shift), pad in zip(pairs, pads) if pad >= PLAY]
+    with ThreadPoolExecutor(len(wanted)) as pool:
+        mine, *others = pool.map(lambda w: grab(*w), wanted)
+    others = iter(others)
+    return mine, [(pair, pad, next(others) if pad >= PLAY else mine[:0]) for pair, pad in zip(pairs, pads)]
+
+
+def in_step(mine, others):
+    """Per neighbour: which frames show the same picture when the episodes are lined up by the shared sound."""
+    out = []
+    for _, pad, other in others:
+        other = other[max(0, pad - PLAY):pad + len(mine) + PLAY]
+        n = min(len(mine), len(other) - 2 * PLAY)
+        out.append(np.any([alike(mine[:n], other[p:p + n]) for p in range(2 * PLAY + 1)], axis=0) if n >= HOLD * FPS else np.zeros(0, bool))
+    return out
+
+
+def drifted(mine, others):
+    """[((file, shift of the picture), first equal frame)] for the neighbours whose closing picture does not run in step with the
+    shared sound: the music can start a second or two earlier or later against the titles. The picture itself is lined up here, and
+    it must then stay the same for most of ten seconds, because trying many places finds a chance likeness more easily."""
+    out = []
+    for (f, shift), pad, other in others:
+        n = min(len(mine), len(other) - 2 * DRIFT * FPS)
+        if pad < DRIFT * FPS or n < 10 * FPS:
+            continue
+        rows = np.array([alike(mine[:n], other[p:p + n]) for p in range(2 * DRIFT * FPS + 1)])
+        p = int(rows.sum(1).argmax())
+        same = rows[max(0, p - 1):p + 2].any(0)
+        k = first_equal(same)
+        if k is None or k + 10 * FPS > n:
+            continue
+        seen = mine[k:k + 10 * FPS].reshape(10 * FPS, -1).std(1) >= FLAT       # plain black is alike everywhere and proves nothing
+        if same[k:k + 10 * FPS].mean() >= 0.7 and (seen & same[k:k + 10 * FPS]).sum() >= 2 * FPS:
+            out.append(((f, shift + p / FPS - DRIFT), k))
+    return out
+
+
+def shared_cut(path, at, pairs):
+    """A title that moves fast looks different when two episodes are a fraction of a second apart, so the shared picture is noticed
+    late. Look for a hard cut in the 3 seconds before `at` that the neighbours have too, and compare what follows counted from the
+    cut itself. A cut at the same moment is not enough, a story has many: the picture after it must be the same. Else `at`."""
+    lo, some = max(0.0, at - 3), FINE * 2 // 3
+    wanted = [(path, lo)] + [(f, lo + shift) for f, shift in pairs if lo + shift >= 0]
+    with ThreadPoolExecutor(len(wanted)) as pool:
+        mine, *others = pool.map(lambda w: frames(*w, at - lo + 1), wanted)
+    theirs = [(f, events(f)[0]) for f in others]
+    for c in events(mine)[0]:
+        if c > (at - lo - 0.3) * FINE or max(c + some, int((at - lo) * FINE)) > len(mine):
+            continue
+        if (mine[c:c + some].reshape(some, -1).std(1) >= FLAT).mean() < 0.5:       # a cut to black, which is alike everywhere
+            continue
+        votes = 0
+        for f, cuts in theirs:
+            fit = [k for k in cuts if abs(k - c) <= FINE // 3 and k + some <= len(f)]
+            rest = int((at - lo) * FINE) - c               # and the same up to `at`: a last shot of the story may come in between
+            votes += any(alike(soften(mine[c:c + some]), soften(f[k:k + some])).mean() >= 0.7 and len(f) >= k + rest and
+                         alike(soften(mine[c:c + rest]), soften(f[k:k + rest])).mean() >= 0.6 for k in fit)
+        if votes >= 2:
+            return lo + c / FINE
+    return at
 
 
 def shared_start(path, dur, me, near, guess):
@@ -217,14 +305,22 @@ def shared_start(path, dur, me, near, guess):
     music = float(np.median([m for _, _, m in pairs]))
     hi = min(dur, max(guess + 10, music + 45))
     lo = max(0.0, music - LEAD, hi - LONGEST)
-    firsts = [first_equal(same) for same in equal_frames(path, [(f, shift) for f, shift, _ in pairs], lo, hi - lo)]
-    votes = [lo + k / FPS for k in firsts if k is not None]
-    if len(votes) < 2:
-        return None
-    at = float(np.median(votes))
-    if sum(abs(v - at) <= 1.0 for v in votes) < 2:
-        return None
+    pairs = [(f, shift) for f, shift, _ in pairs]
+
+    def common(firsts):
+        votes = [lo + k / FPS for k in firsts if k is not None]
+        middle = float(np.median(votes)) if len(votes) >= 2 else 0.0
+        return middle if sum(abs(v - middle) <= 1.0 for v in votes) >= 2 else None
+    mine, others = side_by_side(path, pairs, lo, hi - lo)
+    at = common([first_equal(same) for same in in_step(mine, others)])
+    if at is None:
+        moved = drifted(mine, others)
+        at, pairs = common([k for _, k in moved]), [pair for pair, _ in moved]
+        if at is None:
+            return None
+    at = shared_cut(path, at, pairs)
     # The story ends where the picture goes black, and that gap can be longer in one episode than in another.
     lo = max(0.0, at - 6)
-    at -= black_before(grab(path, lo, at - lo)) / FPS
-    return at, [(f, shift) for f, shift, _ in pairs]
+    clip, cut = grab(path, lo, at - lo + 1), int(round((at - lo) * FPS))
+    at -= black_before(clip[:cut], after=clip[cut:]) / FPS
+    return at, pairs

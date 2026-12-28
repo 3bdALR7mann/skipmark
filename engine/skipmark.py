@@ -16,14 +16,16 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
+import media
 import plex_credits
-from credits import find_credits, refined_credits
+from credits import CARD, H, W, find_credits, logo_mask, refined_credits, text_map
 from intro import CACHE, LAG, STEP, NoSound, compare, consensus, exact_runs, fingerprint
 from media import duration_of
-from refine import opening_edge
-from shared import black_until, opening_last, opening_pairs, opening_start, own_picture, same_opening
+from refine import dark_scene, fade_in, opening_edge, same_moment, shared_card
+from shared import FPS as PICS, black_until, equal_frames, opening_last, opening_pairs, opening_start, own_picture, same_opening
+from titles import find_title
 
-VERSION = 22                   # part of the cache key: raise it when results can change
+VERSION = 44                   # part of the cache key: raise it when results can change
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg"}
 EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,3})|(?<!\d)(\d{1,2})x(\d{2,3})(?!\d)")
 # "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
@@ -127,19 +129,93 @@ def tail_runs(a, others):
     return [r for r in out if r[1] - r[0] >= 12]
 
 
-def find_intro(path, dur, a, others):
-    """others: (file, fingerprint) of the neighbours."""
+def runs_along(path, lo, hi, edge, pairs):
+    """The neighbours whose picture is the same through this part of the opening, without a scene in it and up to its outer edge.
+    edge: "start" or "end", the side on which the story is."""
+    out = []
+    for k in range(0, len(pairs), 3):
+        part = pairs[k:k + 3]
+        for (f, _), same in zip(part, equal_frames(path, part, lo, hi - lo, soft=True)):
+            if len(same) < 0.8 * (hi - lo) * PICS:
+                continue
+            last = same[:5 * PICS] if edge == "start" else same[-5 * PICS:]
+            hole = max(np.diff(np.concatenate([[-1], np.nonzero(same)[0], [len(same)]]))) - 1
+            if same.mean() >= 0.5 and last.mean() >= 0.4 and hole <= 5 * PICS:
+                out.append(f)
+        if len(out) >= 2:
+            break
+    return out
+
+
+def only_partner(path, start, end, pairs, along, asked):
+    """A version of the opening that only two episodes have: the neighbour that carries the added part must show the same picture for
+    half of the time, and nearly all neighbours must share half a minute of sound."""
+    if end - start < 30 or len(pairs) < max(5, 0.8 * asked):
+        return False
+    half = min(end - start, 40.0) / 2
+    same = equal_frames(path, [p for p in pairs if p[0] in along], (start + end) / 2 - half, 2 * half, soft=True)
+    return any(x.sum() >= half * PICS for x in same)
+
+
+def shared_sound(path, a, others, report=None):
+    """(start, end, support) of the sound most neighbours share, or None. Two pieces of it are taken as one only when the picture is
+    the same in the added part too: music of the opening that plays under a scene before it is story."""
+    each = [exact_runs(a, b) for _, b in others]
+    whole, safe = consensus(each, len(a)), consensus(each, len(a), bridge=False)
+    if not whole or whole == safe:
+        return whole
+    s, e, _ = whole
+    inside = safe and s - 1 <= safe[0] and safe[1] <= e + 1
+    left, right = safe[:2] if inside else ((s + e) / 2, (s + e) / 2)
+    try:
+        for lo, hi, edge in ((s, left, "start"), (right, e, "end")):
+            if hi - lo <= 1:
+                continue
+            along = runs_along(path, lo + LAG, hi + LAG, edge, opening_pairs(a, others, (lo + hi) / 2, most=len(others)))
+            if len(along) < 2:
+                pairs = opening_pairs(a, others, (s + e) / 2, most=len(others))
+                if not along or not only_partner(path, s + LAG, e + LAG, pairs, along, len(others)):
+                    return safe
+    except Exception as exc:                               # the picture cannot be read now: only what the sound proves by itself
+        if report:
+            report(exc)
+        return safe
+    return whole
+
+
+def lettering(path, start, end, dur):
+    """Is there text that stays in its place on what this episode shows alone, and no channel logo? Without it that is the first shot of
+    the story, cut on the last beat of the music."""
+    logo = logo_mask(path, dur)
+    maps = [text_map(f) & ~logo for f in media.frames(path, start + 0.3, max(0.5, end - start - 0.5), 2, W, H)]
+    size = [int(m.sum()) for m in maps]
+    stays = any(min(p, q) >= CARD and (m & n).sum() >= 0.5 * min(p, q) for p, q, m, n in zip(size, size[1:], maps, maps[1:]))
+    return stays and sum(s >= CARD for s in size) >= max(2, len(size) / 3)
+
+
+def find_intro(path, dur, a, others, report=None):
+    """others: (file, fingerprint) of the neighbours. report: called with the error of a check that is not needed for an answer."""
     if len(others) < 2:
         return None
-    got = consensus([exact_runs(a, b) for _, b in others], len(a))
+    got = shared_sound(path, a, others, report)
+
+    def named(start, end):
+        try:
+            return lettering(path, start, end, dur)
+        except Exception as exc:
+            if report:
+                report(exc)
+            return False
     if not got:
         return None
     s, e, support = got
     share = support / len(others)
     s, e = s + LAG, e + LAG
     # Two neighbours are enough even in a season where most episodes have no opening, because the picture must agree as well.
-    if support < 2 or not same_opening(path, s, e, opening_pairs(a, others, (s + e) / 2)):
+    same = same_opening(path, s, e, opening_pairs(a, others, (s + e) / 2, most=len(others)), len(others)) if support >= 2 else []
+    if not same:
         return None
+    others = sorted(others, key=lambda o: o[0] not in same)      # the edges are compared with neighbours that have this version first
     t0, w0 = opening_edge(path, s, "start", dur)
     if w0 != "file start":
         seen = opening_start(path, s, opening_pairs(a, others, s))
@@ -157,18 +233,35 @@ def find_intro(path, dur, a, others):
         t2, w2 = opening_edge(path, seen, "end", dur, exact=True, pairs=pairs)
         if w2 != "picture":
             t1, w1 = t2, "shared " + w2
+        else:
+            dark = dark_scene(path, seen, t1)
+            if dark is not None and dark < t1 - 0.4:
+                t1, w1 = dark, "dark scene"
     elif seen is not None and t1 > seen + 0.7 and own_picture(path, seen, t1):
         # The music goes on over the first scene, or the opening has a last shot of its own. The second one ends with the music.
         clear = w1 in ("cut", "black") and abs(t1 - e) <= 0.7
         t2, w2 = opening_edge(path, seen, "end", dur, exact=True, pairs=pairs)
-        if t2 - t0 >= 12 and (seen >= e - 10 or not clear):
+        if same_moment(path, seen, t1, w1, pairs, e + 1.5) and named(seen, t1):
+            w1 = "own card " + w1
+        elif t2 - t0 >= 12 and (seen >= e - 10 or not clear):
             t1, w1 = t2, "own picture " + w2
         elif not clear and not (w1 == "black" and t1 > e and black_until(path, e, t1)):
             return None
     if t1 - t0 < 12:
         return None
+    read = shared_card(path, t1, pairs)
+    if read is not None:
+        t1, why = opening_edge(path, read, "end", dur, exact=True)      # to the exact picture
+        t1, w1 = (t1 if abs(t1 - read) <= 0.5 else read), w1 + "+card"
+    if "black" in w1:
+        t1 = fade_in(path, t1)
     return {"start": round(float(t0), 3), "end": round(float(t1), 3), "confidence": "high" if share >= 0.6 else "medium",
             "method": f"audio {support}/{len(others)}+{w0}/{w1}"}
+
+
+def find_opening(path, dur, a, heads, films, report):
+    """a: the sound of this file or None. heads: the neighbours with sound. films: all whose picture can be read."""
+    return (find_intro(path, dur, a, heads, report) if a is not None else None) or find_title(path, films, report)
 
 
 def cache_file(path, near, refine=False, part=""):
@@ -204,66 +297,89 @@ def analyze(path, force=False, credits=True, refine=False, intros=True):
     trouble = []
 
     def places():
-        near = neighbours(path, trouble) if intros or ends else []
-        full = cache_file(path, near, refine)
-        return near, full, full if intros and credits else cache_file(path, near, refine, "i" if intros else "c")
+        """(neighbours to compare with, name of the full answer, name of this one, names of older answers it replaces)"""
+        wanted = intros or ends
+        near = neighbours(path, trouble if wanted else None)
+        full, first, last = (cache_file(path, near, refine, part) for part in ("", "i", "c"))
+        store = full if intros and credits else first if intros else last
+        return near if wanted else [], full, store, (first, last) if store == full else (full,) if force else ()
 
-    near, full, store = places()
+    near, full, store, _ = places()
     answer = None if force else remembered((full, store))
     if answer:
         return answer
     with LOCK:
         trouble.clear()
-        near, full, store = places()          # the wait can be long: a file may have changed, or was asked for twice
+        near, full, store, older = places()   # the wait can be long: a file may have changed, or was asked for twice
         answer = None if force else remembered((full, store))
         if answer:
             return answer
         dur = duration_of(path)
         notes, sure = list(trouble), not trouble
+        compared = tuple(part for part, wanted in (("intro", intros), ("credits", ends)) if wanted)     # these need the neighbours
+        shaky = set(compared if trouble else ())       # parts of the answer that a passing fault may have cost
 
-        def attempt(label, work):
-            """work(), or None and a note. One broken file or track must not stop the rest."""
+        def report(exc, label="", part=None):
             nonlocal sure
-            try:
-                return work()
-            except NoSound as exc:
-                note = label + str(exc)
-            except Exception as exc:
-                note = label + str(exc)[:160]
-                sure = sure and lasting(exc)
+            note = label + str(exc)[:160]
+            if not isinstance(exc, NoSound) and not lasting(exc):
+                sure = False
+                shaky.update([part] if isinstance(part, str) else part or ())
             if note not in notes:
                 notes.append(note)
-            return None
 
-        heads, tails = [], []
+        def attempt(label, work, part=None):
+            """work(), or None and a note. One broken file or track must not stop the rest."""
+            try:
+                return work()
+            except Exception as exc:
+                report(exc, label, part)
+                return None
+
+        heads, tails, films = [], [], []
         for f in near:
             label = os.path.basename(f) + ": "
-            d = attempt(label, lambda: duration_of(f))
+            d = attempt(label, lambda: duration_of(f), compared)
             if d is None:
                 continue
-            a = attempt(label, lambda: head(f, d)) if intros else None
+            films.append(f)
+            a = attempt(label, lambda: head(f, d), "intro") if intros else None
             if a is not None:
                 heads.append((f, a))
-            b = attempt(label, lambda: tail(f, d)) if ends else None
+            b = attempt(label, lambda: tail(f, d), "credits") if ends else None
             if b is not None:
                 tails.append((f, *b))
-        intro, runs, me, opening, found = None, [], None, None, None
+        intro, runs, me, opening, found, broken = None, [], None, None, None, None
         with ThreadPoolExecutor(1) as side:                # the opening is worked out while the credits are
             if near and intros:
-                a = attempt("", lambda: head(path, dur))
-                if a is not None:
-                    opening = side.submit(find_intro, path, dur, a, heads)
+                sound = attempt("", lambda: head(path, dur), "intro")
+                opening = side.submit(find_opening, path, dur, sound, heads, films, lambda exc: report(exc, part="intro"))
             if near and ends:
-                me = attempt("", lambda: tail(path, dur))
+                me = attempt("", lambda: tail(path, dur), "credits")
                 if me is not None:
                     off, a = me
                     runs = [(off + s, off + e, share) for s, e, share in tail_runs(a, [b for _, _, b in tails])]
             if credits:
-                found = refined_credits(path, dur, runs, me, tails) if refine else find_credits(path, dur)
+                try:
+                    found = refined_credits(path, dur, runs, me, tails, films, lambda exc: report(exc, part="credits")) if refine else find_credits(path, dur)
+                except Exception as exc:
+                    broken = exc
             if opening:
-                intro = attempt("", opening.result)
+                try:
+                    intro = opening.result()
+                except Exception as exc:
+                    report(exc, part="intro")
+        if broken:                                         # an opening that was found is still worth an answer
+            if intro is None:
+                raise broken
+            report(broken, part="credits")
         result = {"file": path, "duration": round(dur, 3), "neighbours": len(near), "intro": intro,
                   "credits": found, "device": plex_credits.DEVICE, "notes": notes}
+        if len(near) < 2 and not trouble:     # with one neighbour there is no opening to lose
+            shaky.discard("intro")
+        failed = [part for part, got in (("intro", intro), ("credits", found)) if got is None and part in shaky]
+        if failed:                            # not the same as "there is none": worth another try. A damaged file keeps what was found
+            result["failed"] = failed
         if sure and places()[2] == store:     # not when a file was replaced in the meantime
             tmp = f"{store}.{os.getpid()}.tmp"
             try:
@@ -271,9 +387,8 @@ def analyze(path, force=False, credits=True, refine=False, intros=True):
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(result, f, ensure_ascii=False, indent=1)
                 os.replace(tmp, store)
-                for part in ("i", "c") if store == full else ("",) if force else ():       # older answers must not come back
-                    old = cache_file(path, near, refine, part)
-                    if old != store and os.path.exists(old):
+                for old in older:             # older answers must not come back
+                    if os.path.exists(old):
                         os.remove(old)
             except OSError as exc:            # full disk or locked folder: the answer is still good
                 notes.append(f"result not remembered: {exc}"[:160])
@@ -315,7 +430,10 @@ def main():
             bad += 1
             print(f"FAILED {f}: {exc}", file=sys.stderr, flush=True)
             continue
-        if a.edl:
+        if r.get("failed"):                   # no .edl with half of the answer: an existing one is never written again
+            bad += 1
+            print(f"FAILED {f}: {' and '.join(r['failed'])}: {'; '.join(r['notes'])}", file=sys.stderr, flush=True)
+        elif a.edl:
             try:
                 write_edl(r)
             except OSError as exc:
