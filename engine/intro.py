@@ -33,6 +33,15 @@ class NoSound(RuntimeError):
     """The file has no audio track at all. Any other failure may be gone at the next try."""
 
 
+class NoChromaprint(RuntimeError):
+    """This ffmpeg build has no chromaprint muxer."""
+
+
+def _no_chromaprint(stderr):
+    low = stderr.lower()
+    return b"chromaprint" in low and any(w in low for w in (b"not a suitable output format", b"unknown output format", b"requested output format"))
+
+
 def _listen(path, seconds, start):
     return subprocess.run([FFMPEG, "-nostdin", "-v", "error", "-ss", str(int(start)), "-t", str(int(seconds)), "-i", path, "-map", "0:a:0", "-vn", "-sn", "-dn",
                            "-ac", "2", "-f", "chromaprint", "-fp_format", "raw", "-"], capture_output=True, timeout=900, **QUIET)
@@ -49,6 +58,8 @@ def fingerprint(path, seconds, start=0):
     r = _listen(path, seconds, start)
     if b"matches no streams" in r.stderr:
         raise NoSound("no sound track")
+    if r.returncode and _no_chromaprint(r.stderr):
+        raise NoChromaprint("this ffmpeg was built without chromaprint")
     if r.returncode or len(r.stdout) < 4:     # a busy computer: once more before giving up
         time.sleep(1)
         r = _listen(path, seconds, start)
@@ -61,7 +72,10 @@ def fingerprint(path, seconds, start=0):
         np.save(part, fp)
         os.replace(part, cached)
     except OSError:                            # full disk or locked folder: slower, but still an answer
-        pass
+        try:
+            os.remove(part)
+        except OSError:
+            pass
     return fp
 
 

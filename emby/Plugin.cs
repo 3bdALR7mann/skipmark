@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Emby.Web.GenericEdit;
 using Emby.Web.GenericEdit.Common;
 using Emby.Web.GenericEdit.Elements;
+using Emby.Web.GenericEdit.Validation;
 using MediaBrowser.Common;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;
@@ -141,6 +142,24 @@ namespace SkipMark.Emby
         {
             var url = (EngineUrl ?? "").Trim().TrimEnd('/');
             return url.Length == 0 ? DefaultUrl : url;
+        }
+
+        public static bool ValidUrl(string raw)
+        {
+            var url = (raw ?? "").Trim();
+            if (url.Length == 0) return true;
+            return Uri.TryCreate(url, UriKind.Absolute, out var uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+                && !string.IsNullOrEmpty(uri.Host)
+                && string.IsNullOrEmpty(uri.UserInfo);
+        }
+
+        protected override void Validate(ValidationContext context)
+        {
+            if (!ValidUrl(EngineUrl))
+                context.AddValidationError(nameof(EngineUrl), Say.It(
+                    "The engine address must begin with http://",
+                    "عنوان المحرك لازم يبدأ بـ http://"));
         }
     }
 
@@ -446,7 +465,10 @@ namespace SkipMark.Emby
                 query.IncludeItemTypes = new[] { "Episode" };
                 query.AncestorIds = new[] { series.InternalId };
             }
-            var items = library.GetItemList(query).Where(i => !string.IsNullOrEmpty(i.Path) && (i.RunTimeTicks ?? 0) > 0).ToList();
+            var items = library.GetItemList(query)
+                .Where(i => !string.IsNullOrEmpty(i.Path) && (i.RunTimeTicks ?? 0) > 0)
+                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
 
             int unreachable = 0, answered = 0;
             for (var n = 0; n < items.Count; n++)
@@ -473,8 +495,13 @@ namespace SkipMark.Emby
                     var intro = wantIntro ? found.intro : null;
                     var credits = wantCredits ? found.credits : null;
                     if (intro == null && credits == null) run.nothing++;
-                    else if (Apply(item, intro, credits, o)) run.marked++;
-                    else run.fine++;
+                    else
+                    {
+                        var applied = Apply(item, intro, credits, o);
+                        if (applied == true) run.marked++;
+                        else if (applied == false) run.fine++;
+                        else run.nothing++;
+                    }
                 }
                 catch (OperationCanceledException) when (cancel.IsCancellationRequested)
                 {
@@ -525,16 +552,17 @@ namespace SkipMark.Emby
         }
 
         private static bool HasIntro(List<ChapterInfo> chapters) =>
-            chapters.Any(c => c.MarkerType == MarkerType.IntroStart || c.MarkerType == MarkerType.IntroEnd);
+            chapters.Any(c => c.MarkerType == MarkerType.IntroStart) && chapters.Any(c => c.MarkerType == MarkerType.IntroEnd);
 
         /// <summary>End credits in the first minute are a mistake (often 0:00): they count as missing.</summary>
         private static bool HasCredits(List<ChapterInfo> chapters) =>
             chapters.Any(c => c.MarkerType == MarkerType.CreditsStart && c.StartPositionTicks > TimeSpan.TicksPerMinute);
 
-        private bool Apply(BaseItem item, Segment intro, Segment credits, Options o)
+        private bool? Apply(BaseItem item, Segment intro, Segment credits, Options o)
         {
             // Read again: the analysis may have taken minutes, and somebody else may have filled the gap in the meantime.
             var chapters = repository.GetChapters(item);
+            var hadBoth = (!o.ReplaceExisting && intro != null && HasIntro(chapters)) || (!o.ReplaceExisting && credits != null && HasCredits(chapters));
             if (!o.ReplaceExisting && HasIntro(chapters)) intro = null;
             if (!o.ReplaceExisting && HasCredits(chapters)) credits = null;
 
@@ -556,7 +584,7 @@ namespace SkipMark.Emby
                 wanted.Add(Marker(MarkerType.IntroEnd, intro.end));
             }
             if (credits != null) wanted.Add(Marker(MarkerType.CreditsStart, credits.start));
-            if (wanted.Count == 0) return false;
+            if (wanted.Count == 0) return hadBoth ? (bool?)false : null;
 
             var write = o.WriteMarkers;
             var replaced = chapters.Where(c => wanted.Any(w => w.MarkerType == c.MarkerType)).ToList();

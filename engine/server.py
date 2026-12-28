@@ -10,6 +10,7 @@ Listens on 127.0.0.1 only. Docker Desktop containers reach it as host.docker.int
 import argparse
 import ctypes
 import html
+import http.client
 import json
 import os
 import signal
@@ -28,7 +29,12 @@ from skipmark import VERSION, VIDEO, analyze
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 HOSTS = {"127.0.0.1", "localhost", "host.docker.internal"}
+LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 LOG_LIMIT = 1 << 20
+REFUSED_LIMIT = 256
+STATE = threading.Lock()
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_JOB = None
 FOLDERS = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache"), "skipmark", "folders.txt")
 PROBLEMS = {"missing": "ffmpeg was not found: install it (or Emby or Jellyfin) and start the engine again",
             "no chromaprint": "this ffmpeg was built without chromaprint: end credits work, intros cannot be found"}
@@ -70,11 +76,20 @@ def mapping(text):
 
 def folders():
     """SERVER_PATH=LOCAL_PATH lines of folders.txt. Read for every request, so a change needs no restart."""
-    try:
-        with open(FOLDERS, encoding="utf-8-sig") as f:
-            parts = [line.strip().partition("=") for line in f if not line.lstrip().startswith("#")]
-    except (OSError, UnicodeDecodeError):
+    text = None
+    for enc in ("utf-8-sig", "utf-16"):
+        try:
+            with open(FOLDERS, encoding=enc) as f:
+                text = f.read()
+            break
+        except UnicodeDecodeError:
+            continue
+        except OSError:
+            return []
+    if text is None:
+        print(f"note: could not decode {FOLDERS}, save it as UTF-8", file=sys.stderr, flush=True)
         return []
+    parts = [line.strip().partition("=") for line in text.splitlines() if not line.lstrip().startswith("#")]
     return [(src.strip(), dst.strip()) for src, _, dst in parts if src.strip() and dst.strip()]
 
 
@@ -100,22 +115,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def allowed(self):
+    def allowed(self, hosts=HOSTS):
         """Refuse web pages: no browser Origin, and only known host names (DNS rebinding)."""
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0].lower()
-        if self.headers.get("Origin") or host not in HOSTS:
+        if self.headers.get("Origin") or host not in hosts:
             self.reply(403, {"error": "forbidden"})
             return False
         return True
 
     def status_page(self):
+        with STATE:
+            done, last = Handler.done, Handler.last
         rows = [("كشف الكتابة على", str(plex_credits.DEVICE)),
                 ("علامة النهاية", "أول ما تخلص القصة" if self.refine else "نفس توقيت Plex"),
-                ("طلبات من وقت التشغيل", str(Handler.done))]
+                ("طلبات من وقت التشغيل", str(done))]
         if self.problem:
             rows.insert(0, ("مشكلة", PROBLEMS_AR[self.problem]))
-        if Handler.last:
-            name, start = Handler.last
+        if last:
+            name, start = last
             rows.append(("آخر ملف", name))
             rows.append(("بداية التتر فيه", "ما لقى تتر" if start is None else clock(start)))
         return PAGE % "".join(f'<dt>{k}</dt><dd><bdi>{html.escape(v)}</bdi></dd>' for k, v in rows)
@@ -132,12 +149,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "not found"})
 
     def do_POST(self):
+        if self.path == "/stop":
+            if not self.allowed(LOCAL_HOSTS):
+                return
+            self.reply(200, {"ok": True})
+            threading.Timer(0.2, plex_credits.leave, (0,)).start()
+            return None
         if not self.allowed():
             return
-        if self.path == "/stop":
-            self.reply(200, {"ok": True})
-            threading.Timer(0.2, os._exit, (0,)).start()
-            return None
         if self.path != "/analyze":
             return self.reply(404, {"error": "not found"})
         try:
@@ -157,11 +176,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": f"bad request: {exc}"})
         if self.problem == "missing":
             return self.reply(503, {"error": PROBLEMS["missing"]})
+        audio = self.problem != "no chromaprint"
         try:
             st = os.stat(path)
             this = st.st_size, st.st_mtime_ns         # a file that was replaced is another one
-            found = analyze(path, bool(req.get("force")), refine=self.refine, intros=intros, credits=credits)
-            Handler.done += 1
+            found = analyze(path, bool(req.get("force")), refine=self.refine, intros=intros, credits=credits, audio=audio)
             for note in found["notes"]:
                 print(f"note: {os.path.basename(path)}: {note}", file=sys.stderr, flush=True)
             # Jellyfin keeps what it gets and does not ask again, so half an answer is an error. Only once: a fault that stays must not
@@ -169,11 +188,19 @@ class Handler(BaseHTTPRequestHandler):
             now = os.stat(path)
             if found.get("failed") and (now.st_size, now.st_mtime_ns) != this:
                 return self.reply(500, {"error": "the file was replaced while it was read, try again"})
-            if found.get("failed") and Handler.refused.get(path) != this:
-                Handler.refused[path] = this
-                return self.reply(500, {"error": f"{' and '.join(found['failed'])} could not be read, try again: {'; '.join(found['notes'])}"[:300]})
-            Handler.refused.pop(path, None)
-            Handler.last = os.path.basename(path), found["credits"] and found["credits"]["start"]
+            error = None
+            with STATE:
+                Handler.done += 1
+                if found.get("failed") and Handler.refused.get(path) != this:
+                    while len(Handler.refused) >= REFUSED_LIMIT:
+                        del Handler.refused[next(iter(Handler.refused))]
+                    Handler.refused[path] = this
+                    error = f"{' and '.join(found['failed'])} could not be read, try again: {'; '.join(found['notes'])}"[:300]
+                else:
+                    Handler.refused.pop(path, None)
+                    Handler.last = os.path.basename(path), found["credits"] and found["credits"]["start"]
+            if error:
+                return self.reply(500, {"error": error})
             self.reply(200, found)
         except (BrokenPipeError, ConnectionResetError):
             pass                              # client gave up; the result is cached for its next try
@@ -190,12 +217,17 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = os.name != "nt"
 
 
+def _open(req, timeout=5):
+    """Open a loopback URL directly, ignoring any system HTTP proxy."""
+    return _LOCAL.open(req, timeout=timeout)
+
+
 def running(port):
     """/health of the engine that already answers on this port, or None."""
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=5) as r:
+        with _open(f"http://127.0.0.1:{port}/health", timeout=5) as r:
             answer = json.load(r)
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
         return None
     return answer if isinstance(answer, dict) and answer.get("ok") else None      # some other program may live on this port
 
@@ -252,13 +284,13 @@ def stop(port):
         print("the engine on this port was started from another folder, left running")
         return 1
     try:
-        urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/stop", data=b"", method="POST"), timeout=5).close()
+        _open(urllib.request.Request(f"http://127.0.0.1:{port}/stop", data=b"", method="POST"), timeout=5).close()
     except urllib.error.HTTPError as exc:     # engines before 0.4.0 cannot end themselves
-        if exc.code != 404 or not is_engine(other["pid"]):
+        if exc.code != 404 or "pid" not in other or not is_engine(other["pid"]):
             print("the process behind this port is not the engine, left running")
             return 1
         os.kill(other["pid"], signal.SIGTERM)
-    except OSError:                           # gone before it could answer
+    except (OSError, http.client.HTTPException):                           # gone before it could answer
         pass
     for _ in range(50):
         if not listening(port):
@@ -269,12 +301,78 @@ def stop(port):
     return 1
 
 
-def log_to(path):
+class _Log:
+    """Line-buffered log file that starts over once it passes LOG_LIMIT, even across long uptimes."""
+    encoding = "utf-8"
+
+    def __init__(self, path, truncate=True):
+        self.path = os.path.expandvars(path)
+        self.rotate = truncate
+        self.lock = threading.Lock()
+        os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
+        big = truncate and os.path.isfile(self.path) and os.path.getsize(self.path) > LOG_LIMIT
+        self.f = open(self.path, "w" if big else "a", encoding="utf-8", buffering=1)
+
+    def write(self, text):
+        with self.lock:
+            if self.rotate and self.f.tell() > LOG_LIMIT:
+                try:
+                    self.f.flush()
+                    fresh = open(self.path, "w", encoding="utf-8", buffering=1)
+                except OSError:
+                    pass
+                else:
+                    self.f.close()
+                    self.f = fresh
+            return self.f.write(text)
+
+    def flush(self):
+        with self.lock:
+            self.f.flush()
+
+    def isatty(self):
+        return False
+
+
+def log_to(path, truncate=True):
     """Send all output to a file (the hidden engine has no window). Starts over above 1 MB."""
-    path = os.path.expandvars(path)
-    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-    big = os.path.isfile(path) and os.path.getsize(path) > LOG_LIMIT
-    sys.stdout = sys.stderr = open(path, "w" if big else "a", encoding="utf-8", buffering=1)
+    sys.stdout = sys.stderr = _Log(path, truncate=truncate)
+
+
+def _bind_children():
+    """Put this process in a Windows job object so child ffmpeg/ffprobe processes end when the engine exits."""
+    global _JOB
+    if os.name != "nt":
+        return
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateJobObjectW.restype = ctypes.c_void_p
+        k.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        k.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        k.GetCurrentProcess.restype = ctypes.c_void_p
+        k.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        class Basic(ctypes.Structure):
+            _fields_ = [("a", ctypes.c_int64), ("b", ctypes.c_int64), ("flags", ctypes.c_uint32),
+                        ("c", ctypes.c_size_t), ("d", ctypes.c_size_t), ("e", ctypes.c_uint32),
+                        ("f", ctypes.c_size_t), ("g", ctypes.c_uint32), ("h", ctypes.c_uint32)]
+
+        class Extended(ctypes.Structure):
+            _fields_ = [("basic", Basic), ("io", ctypes.c_uint64 * 6),
+                        ("p", ctypes.c_size_t), ("j", ctypes.c_size_t), ("pp", ctypes.c_size_t), ("pj", ctypes.c_size_t)]
+
+        job = k.CreateJobObjectW(None, None)
+        if not job:
+            return
+        info = Extended()
+        info.basic.flags = 0x2000             # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if k.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) and k.AssignProcessToJobObject(job, k.GetCurrentProcess()):
+            _JOB = job
+        else:
+            k.CloseHandle(job)
+    except OSError:
+        pass
 
 
 def main():
@@ -288,25 +386,31 @@ def main():
     a = ap.parse_args()
     if a.stop:
         return stop(a.port)
-    if a.log:
-        log_to(a.log)
     other = running(a.port)
     if other:
         if os.path.normcase(other.get("home") or "") == os.path.normcase(HOME):
-            print(f"this engine already runs on port {a.port}")
+            if sys.stdout:
+                print(f"this engine already runs on port {a.port}")
             return 0
+        if a.log:
+            log_to(a.log, truncate=False)
         print(f"another copy of the engine (version {other.get('version')}, folder {other.get('home') or 'unknown'}) already runs on port "
               f"{a.port}. Close it, then start this one again", flush=True)
         return 1
-    Handler.maps, Handler.refine, Handler.problem = a.map, a.refine, media.ffmpeg_problem()
-    if Handler.problem:
-        print(PROBLEMS[Handler.problem], flush=True)
-    plex_credits.net()                        # load the model now, so a missing one is reported at the start
+    if a.log:
+        log_to(a.log)
+    _bind_children()
+    if not os.path.isfile(plex_credits.MODEL):
+        raise RuntimeError("text model is missing, run: python engine/get_model.py")
     try:
         server = Server(("127.0.0.1", a.port), Handler)
     except OSError as exc:
         print(f"port {a.port} is used by another program: {exc}", flush=True)
         return 1
+    Handler.maps, Handler.refine, Handler.problem = a.map, a.refine, media.ffmpeg_problem()
+    if Handler.problem:
+        print(PROBLEMS[Handler.problem], flush=True)
+    plex_credits.net()                        # load the model now, so a missing one is reported at the start
     print(f"SkipMark engine on http://127.0.0.1:{a.port}, text detection on: {plex_credits.DEVICE}", flush=True)
     server.serve_forever()
 

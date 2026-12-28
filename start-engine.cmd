@@ -1,6 +1,7 @@
 @echo off
 rem Starts the local SkipMark engine (127.0.0.1:8765). Extra options are passed through, for example:
 rem   start-engine.cmd --map "/media=H:/series"
+setlocal
 set PYTHONPATH=
 set PYTHONHOME=
 set PYTHONIOENCODING=utf-8

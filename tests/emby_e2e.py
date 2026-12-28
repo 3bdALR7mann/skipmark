@@ -81,7 +81,8 @@ def options(**kw):
     o = {"EngineUrl": "http://host.docker.internal:8765", "WriteMarkers": False, "ReplaceExisting": False,
          "Intros": True, "Credits": True, "Movies": False, "OnlySeries": "", **kw}
     f = os.path.join(HERE, "SkipMark.json")
-    json.dump(o, open(f, "w"))
+    with open(f, "w", encoding="utf-8") as h:
+        json.dump(o, h)
     docker("exec", NAME, "mkdir", "-p", "/config/plugins/configurations")
     r = docker("cp", f, NAME + ":/config/plugins/configurations/SkipMark.json")
     if r.returncode:
@@ -117,7 +118,11 @@ r = docker("create", "--name", NAME, "-e", "UID=0", "-e", "GID=0", "-p", "127.0.
 print("create", r.returncode, r.stderr[-200:])
 stage = os.path.join(HERE, "emby_stage")
 os.makedirs(os.path.join(stage, "plugins"), exist_ok=True)
-with open(os.path.join(ROOT, "dist", "emby", "SkipMark.Emby.dll"), "rb") as s, \
+dll = next((p for p in (os.path.join(ROOT, "out", "emby", "SkipMark.Emby.dll"),
+                        os.path.join(ROOT, "dist", "emby", "SkipMark.Emby.dll")) if os.path.isfile(p)), None)
+if not dll:
+    raise SystemExit("build the Emby plugin first: dotnet build emby -c Release -o out/emby")
+with open(dll, "rb") as s, \
         open(os.path.join(stage, "plugins", "SkipMark.Emby.dll"), "wb") as d:
     d.write(s.read())
 print("cp", docker("cp", stage + "/.", NAME + ":/config/").returncode, "start", docker("start", NAME).returncode)

@@ -439,7 +439,7 @@ def refined_credits(path, dur, runs, me=None, near=(), films=None, report=None):
             return otherwise
     with ThreadPoolExecutor(1) as side:                # the end of the file is read for the montage while the names are looked for
         ahead = side.submit(late_rows, path) if len(films) >= 2 else None
-        got = titled_credits(path, dur, runs, me, near)
+        got = titled_credits(path, dur, runs, me, near, report)
         readable = ahead is None or optional(lambda: ahead.result() is not None, False)      # not tried again when it failed
     row = optional(lambda: montage(path, dur, films, got and got["start"], report)) if readable else None
     if row is None:
@@ -454,7 +454,7 @@ def refined_credits(path, dur, runs, me=None, near=(), films=None, report=None):
             "plex_style": got and got["plex_style"]}
 
 
-def titled_credits(path, dur, runs, me=None, near=()):
+def titled_credits(path, dur, runs, me=None, near=(), report=None):
     """runs: stretches of end audio shared with the neighbours, as (start, end, share).
     me: (offset, fingerprint) of this file's end audio. near: (file, offset, fingerprint) of each neighbour."""
     base = detect(path, dur)
@@ -482,7 +482,13 @@ def titled_credits(path, dur, runs, me=None, near=()):
 
     def finish(card, method, end, alone=False):
         """alone: only the music speaks for this place, so without a shared picture it takes a real roll of names."""
-        shared = closing_picture(path, dur, me, near, raw if raw is not None else start, card, logo) if me and len(near) >= 2 else None
+        shared = None
+        if me and len(near) >= 2:
+            try:
+                shared = closing_picture(path, dur, me, near, raw if raw is not None else start, card, logo)
+            except Exception as exc:                   # a neighbour that cannot be read must not cost credits found on this file
+                if report:
+                    report(exc)
         alone = alone and shared is None
         if raw is None and alone and card > music:
             return None

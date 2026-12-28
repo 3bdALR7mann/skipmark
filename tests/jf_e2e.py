@@ -54,7 +54,11 @@ print("create", r.returncode, r.stderr[-200:])
 stage = os.path.join(HERE, "jf_stage")
 os.makedirs(os.path.join(stage, "plugins", "SkipMark"), exist_ok=True)
 os.makedirs(os.path.join(stage, "plugins", "configurations"), exist_ok=True)
-with open(os.path.join(ROOT, "dist", "jellyfin", "SkipMark.Jellyfin.dll"), "rb") as s, \
+dll = next((p for p in (os.path.join(ROOT, "out", "jellyfin", "SkipMark.Jellyfin.dll"),
+                        os.path.join(ROOT, "dist", "jellyfin", "SkipMark.Jellyfin.dll")) if os.path.isfile(p)), None)
+if not dll:
+    raise SystemExit("build the Jellyfin plugin first: dotnet build jellyfin -c Release -o out/jellyfin")
+with open(dll, "rb") as s, \
         open(os.path.join(stage, "plugins", "SkipMark", "SkipMark.Jellyfin.dll"), "wb") as d:
     d.write(s.read())
 open(os.path.join(stage, "plugins", "configurations", "SkipMark.Jellyfin.xml"), "w").write(
