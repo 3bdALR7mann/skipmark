@@ -70,8 +70,8 @@
       var words = arabic ? {
         lead: 'يكتشف وين تبدأ المقدمة والتتر، عشان يطلع زر التخطي بوقته. كل شي يشتغل على جهازك.',
         engine: 'المحرك', scan: 'الفحص', find: 'وش يكتشف', link: 'الاتصال',
-        intros: 'المقدمات', introsHelp: 'بداية المقدمة ونهايتها. يحتاج ثلاث حلقات من الموسم على الأقل.',
-        credits: 'تتر النهاية', creditsHelp: 'وين يبدأ تتر النهاية.',
+        intros: 'تخطي المقدمة', introsHelp: 'شغّال = SkipMark يعلّم المقدمة، ويحتاج ثلاث حلقات من الموسم على الأقل. مطفي = ما يفحص المقدمات.',
+        credits: 'تخطي تتر النهاية', creditsHelp: 'شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يفحصه.',
         movies: 'الأفلام أيضًا', moviesHelp: 'التتر بس، لأن الفيلم ما عنده حلقات نقارن معها.',
         url: 'عنوان المحرك', urlHelp: 'المحرك هو برنامج SkipMark اللي يقرا الفيديو. لا تغيّر العنوان إلا إذا Jellyfin في Docker، واكتب: http://host.docker.internal:8765',
         save: 'حفظ', start: 'احفظ وابدأ الفحص',
@@ -81,8 +81,8 @@
       } : {
         lead: 'Finds where the opening and the end credits begin, so the skip button shows up on time. Everything runs on your own computer.',
         engine: 'Engine', scan: 'Scan', find: 'What to find', link: 'Connection',
-        intros: 'Openings', introsHelp: 'Where the opening starts and ends. Needs at least three episodes of the season.',
-        credits: 'End credits', creditsHelp: 'Where the end credits begin.',
+        intros: 'Skip the opening', introsHelp: 'On = SkipMark marks the opening. Needs at least three episodes of the season. Off = it does not look for openings.',
+        credits: 'Skip the end credits', creditsHelp: 'On = SkipMark marks where the end credits begin. Off = it does not look for them.',
         movies: 'Movies too', moviesHelp: 'End credits only. A movie has no opening to compare.',
         url: 'Engine address', urlHelp: 'The engine is the SkipMark program that reads the videos. Change this only when Jellyfin runs in Docker: http://host.docker.internal:8765',
         save: 'Save', start: 'Save and start the scan',

@@ -170,6 +170,8 @@ for ext in ("", "-wal", "-shm"):
 q = sqlite3.connect(db)
 item = q.execute("select ItemId from Chapters3 where MarkerType=3 order by ItemId limit 1").fetchone()[0]
 print("6 broke      :", q.execute("update Chapters3 set StartPositionTicks=0 where MarkerType=3 and ItemId=?", (item,)).rowcount, "marker")
+# 7: the same episode gets another opening start, as if Emby had found it itself
+q.execute("update Chapters3 set StartPositionTicks=? where MarkerType=1 and ItemId=?", (5 * 10**7, item))
 q.commit()
 q.execute("pragma wal_checkpoint(truncate)")
 q.close()
@@ -177,10 +179,20 @@ docker("cp", db, NAME + ":/config/data/library.db")
 docker("start", NAME)
 docker("exec", NAME, "sh", "-c", "true")
 wait(lambda: api("GET", "/System/Info/Public").get("Version"), 180, "start after edit")
-options(WriteMarkers=True)
+def only(found, *kinds):
+    return {k: sorted(m for m in v if m[0] in kinds) for k, v in found.items()}
+
+
+options(WriteMarkers=True, Intros=False)
 broken = markers()
-print("  credits at 0:00 before:", sum(m == ("CreditsStart", 0.0) for v in broken.values() for m in v))
-check("6 marker at 0:00 is repaired", run()[0] == "Completed" and {k: sorted(v) for k, v in markers().items()} == {k: sorted(v) for k, v in wrote.items()})
+print("  credits at 0:00 before:", sum(m == ("CreditsStart", 0.0) for v in broken.values() for m in v),
+      "| other opening start:", sum(m == ("IntroStart", 5.0) for v in broken.values() for m in v))
+check("6 marker at 0:00 is repaired", run()[0] == "Completed" and only(markers(), "CreditsStart") == only(wrote, "CreditsStart"))
+options(WriteMarkers=True, ReplaceExisting=True, Intros=False)
+check("7 with the opening switched off its markers stay, even when replacing", run()[0] == "Completed"
+      and only(markers(), "IntroStart", "IntroEnd") == only(broken, "IntroStart", "IntroEnd") != only(wrote, "IntroStart", "IntroEnd"))
+options(WriteMarkers=True, ReplaceExisting=True)
+check("7 switched on again it replaces them", run()[0] == "Completed" and {k: sorted(v) for k, v in markers().items()} == {k: sorted(v) for k, v in wrote.items()})
 print("backup lines :", docker("exec", NAME, "sh", "-c", "wc -l < /config/plugins/configurations/SkipMark/replaced-markers.tsv").stdout.strip())
 log = docker("exec", NAME, "sh", "-c", "grep -h SkipMark /config/logs/embyserver*.txt | grep -iE 'finished|error' | tail -8")
 print(log.stdout[-1500:])
