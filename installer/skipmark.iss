@@ -16,7 +16,7 @@
 #define ModelUrl2 "https://huggingface.co/aglaia-models/east-text-detection/resolve/cff903006557e88b3b556217b95ef31726015557/frozen_east_text_detection.pb"
 #define ModelSha "9b486f3c3eee77b4c8cc91a83892c37026cca7d29b79bf3b93772ccd2db58454"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1E3B0C-52B7-4C0E-9C39-7A4B1D0E8F25}_is1"
-#define Site "https://github.com/3bdALR7man-Ai/skipmark"
+#define Site "https://github.com/3bdALR7mann/skipmark"
 
 [Setup]
 AppId={{6F1E3B0C-52B7-4C0E-9C39-7A4B1D0E8F25}
