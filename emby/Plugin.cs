@@ -20,6 +20,7 @@ using MediaBrowser.Controller.Plugins;
 using MediaBrowser.Model.Attributes;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Logging;
+using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
 using MediaBrowser.Model.Tasks;
 
@@ -164,6 +165,15 @@ namespace SkipMark.Emby
         public override Guid Id => new Guid("5d0c0b0e-6a57-4a0e-9d6b-2f6c1c7f8a11");
 
         public Options Current => GetOptions();
+
+        /// <summary>Puts the settings page into the server menu, under Advanced, next to the other plugins.</summary>
+        protected override void OnCreatePageInfo(PluginPageInfo page)
+        {
+            base.OnCreatePageInfo(page);
+            page.DisplayName = Name;
+            page.EnableInMainMenu = true;
+            page.MenuIcon = "skip_next";
+        }
 
         protected override Options OnBeforeShowUI(Options o)
         {

@@ -50,7 +50,7 @@
 
 ## إضافة Emby
 
-1. من صفحة الإضافات افتح **SkipMark**. أول سطر يقول لك إذا المحرك جاهز.
+1. من قائمة إدارة الخادم، تحت **متقدم**، افتح **SkipMark**. أول سطر يقول لك إذا المحرك جاهز.
 2. من **اختر المسلسل** حدد مسلسل واحد للتجربة. شغّل **احفظ العلامات في Emby** و**ابدأ الفحص أول ما أحفظ**، واضغط **حفظ**. العلامات الموجودة ما تتبدل إلا إذا شغّلت الاستبدال.
 3. إذا عجبتك النتيجة، حوّل **اختر المسلسل** على **كل المكتبة** واحفظ. وبعدها يشتغل لحاله كل يوم الساعة 4 الفجر.
 
@@ -223,7 +223,7 @@ dotnet build jellyfin -c Release -o out/jellyfin
 mkdir -p out/plugins && cp out/emby/SkipMark.Emby.dll out/jellyfin/SkipMark.Jellyfin.dll out/plugins/
 python -m unittest discover -s tests -p "test_units.py"
 python tests/make_demo.py demo          # the invented season used in the pictures
-python installer/build.py --version 0.5.0 --plugins out/plugins   # Windows only, both DLLs in out/plugins
+python installer/build.py --version 0.5.1 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 ```
 
 <div dir="rtl">

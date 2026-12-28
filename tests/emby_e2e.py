@@ -132,6 +132,8 @@ if os.environ.get("SKIPMARK_DEMO_VIEWER"):      # screenshots only: a user witho
     v = api("POST", "/Users/New", {"Name": "viewer"})
     api("POST", f"/Users/{v['Id']}/Policy", {**v["Policy"], "IsAdministrator": True, "IsHidden": False, "IsHiddenRemotely": False})
 print("plugin", [(p["Name"], p["Version"]) for p in api("GET", "/Plugins") if p["Name"] == "SkipMark"])
+menu = [p for p in api("GET", "/web/ConfigurationPages?EnableInMainMenu=true") if p.get("DisplayName") == "SkipMark"]
+check("0 the settings page is in the server menu, under Advanced", len(menu) == 1 and not menu[0].get("MenuSection") and "genericui" in menu[0].get("Href", ""))
 api("POST", "/Library/VirtualFolders", {"Name": "Shows", "CollectionType": "tvshows", "RefreshLibrary": True, "Paths": ["/media"],
                                         "LibraryOptions": {"PathInfos": [{"Path": "/media"}], "EnableInternetProviders": False}})
 wait(lambda: len(markers()) >= len(truth), 300, "library scan")
