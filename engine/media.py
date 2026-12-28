@@ -50,6 +50,26 @@ def _duration(path):
         raise RuntimeError("cannot read duration: " + (r.stderr.strip()[-200:] or "ffprobe gave no answer")) from None
 
 
+def key_frames(path, seconds, width, height):
+    """(times, grey pictures) of the key pictures in the first `seconds`: quick, because nothing between them is decoded.
+    GPU decoding first, then CPU."""
+    fit = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+    for hw in (["-hwaccel", "auto"], []):
+        try:
+            r = subprocess.run([FFMPEG, "-nostdin", "-hide_banner", "-nostats", *hw, "-skip_frame", "nokey", "-t", str(seconds), "-i", path,
+                                "-map", "0:v:0", "-an", "-sn", "-vf", f"showinfo,{fit}", "-pix_fmt", "gray", "-fps_mode", "passthrough",
+                                "-f", "rawvideo", "-"], capture_output=True, timeout=300, **QUIET)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("reading the video took too long") from None
+        if r.stdout and not r.returncode:
+            break
+    if r.returncode:
+        raise RuntimeError("the video cannot be read, the file may be damaged")
+    at = [float(t) for t in re.findall(rb"pts_time:\s*(-?[\d.]+)", r.stderr)]
+    n = min(len(at), len(r.stdout) // (width * height))
+    return np.array(at[:n]), np.frombuffer(r.stdout, np.uint8, n * width * height).reshape(n, height, width)
+
+
 def frames(path, start, length, fps, width, height, gray=False, bars=False):
     """Yield frames (height x width [x 3 BGR]) one at a time. GPU decoding first, then CPU.
     bars: keep the shape of the picture and fill up with black, so a cropped file looks like one with black bars."""

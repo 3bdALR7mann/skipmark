@@ -90,6 +90,7 @@ class Handler(BaseHTTPRequestHandler):
     problem = None                            # see media.ffmpeg_problem()
     done = 0
     last = None                               # (file name, credits start or None)
+    refused = {}                              # {path: size and time} of files whose half answer was held back once
 
     def reply(self, code, body, kind="application/json"):
         data = (body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)).encode("utf-8")
@@ -157,10 +158,21 @@ class Handler(BaseHTTPRequestHandler):
         if self.problem == "missing":
             return self.reply(503, {"error": PROBLEMS["missing"]})
         try:
+            st = os.stat(path)
+            this = st.st_size, st.st_mtime_ns         # a file that was replaced is another one
             found = analyze(path, bool(req.get("force")), refine=self.refine, intros=intros, credits=credits)
             Handler.done += 1
             for note in found["notes"]:
                 print(f"note: {os.path.basename(path)}: {note}", file=sys.stderr, flush=True)
+            # Jellyfin keeps what it gets and does not ask again, so half an answer is an error. Only once: a fault that stays must not
+            # hold back the marker that was found.
+            now = os.stat(path)
+            if found.get("failed") and (now.st_size, now.st_mtime_ns) != this:
+                return self.reply(500, {"error": "the file was replaced while it was read, try again"})
+            if found.get("failed") and Handler.refused.get(path) != this:
+                Handler.refused[path] = this
+                return self.reply(500, {"error": f"{' and '.join(found['failed'])} could not be read, try again: {'; '.join(found['notes'])}"[:300]})
+            Handler.refused.pop(path, None)
             Handler.last = os.path.basename(path), found["credits"] and found["credits"]["start"]
             self.reply(200, found)
         except (BrokenPipeError, ConnectionResetError):

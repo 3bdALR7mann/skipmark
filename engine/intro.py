@@ -21,6 +21,7 @@ GAP = int(3.0 / STEP)        # longest mismatch bridged inside one run
 OTHER = 13                   # differing bits between unrelated sounds (12 to 16 in practice)
 LAG = 1.2                    # one item listens to the 2.5 s after its own time, so an edge shows up this much too early
 MIN_LEN, MAX_LEN = 15.0, 240.0
+BREAK = 10.0                 # seconds inside an opening that may sound different in most of the episodes
 POP = np.array([bin(i).count("1") for i in range(65536)], dtype=np.uint8)
 
 
@@ -138,8 +139,9 @@ def exact_runs(a, b):
     return out
 
 
-def consensus(per_partner, n):
-    """per_partner: one list of runs per other episode. Return (start_s, end_s, support) or None."""
+def consensus(per_partner, n, bridge=True):
+    """per_partner: one list of runs per other episode. Return (start_s, end_s, support) or None.
+    bridge: join two pieces with other sound between them. The caller must see that the joined piece shows the opening too."""
     cover = np.zeros(n + 1, dtype=np.int32)
     partners = 0
     for rs in per_partner:
@@ -154,7 +156,14 @@ def consensus(per_partner, n):
     for level in sorted({max(1, int(np.ceil(cover.max() * f))) for f in (0.5, 0.75)}):
         on = np.concatenate([[False], cover >= level, [False]])
         edges = np.nonzero(np.diff(on.astype(np.int8)))[0]
+        parts = []
         for s, e in zip(edges[::2], edges[1::2]):
+            # Some episodes have other sound for a few seconds inside the opening. Two that go through show that it is one piece.
+            if bridge and parts and (s - parts[-1][1]) * STEP <= BREAK and cover[parts[-1][1]:s].min() >= 2 and (e - parts[-1][0]) * STEP <= MAX_LEN:
+                parts[-1] = (parts[-1][0], e)
+            else:
+                parts.append((s, e))
+        for s, e in parts:
             sec = (e - s) * STEP
             if MIN_LEN <= sec <= MAX_LEN:
                 score = float(cover[s:e].sum()) * STEP

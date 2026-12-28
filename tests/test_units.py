@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zlib
 from unittest import mock
 
 import numpy as np
@@ -21,6 +22,8 @@ import refine  # noqa: E402
 import server  # noqa: E402
 import shared  # noqa: E402
 import skipmark  # noqa: E402
+import slides  # noqa: E402
+import titles  # noqa: E402
 
 
 class Tape:
@@ -113,6 +116,364 @@ class FirstCard(unittest.TestCase):
         self.assertEqual(credits.first_card(Tape(), 1000), 1000)
 
 
+class LastShot(unittest.TestCase):
+    """The last shot of the story must not be taken for the first card."""
+
+    def test_a_sign_right_before_the_black_gap_is_story(self):
+        black, roll, sign = (1000, 1003, (0, 0.0, 0.0)), (1003, 1100, (150, 0.02, 1.0)), (38, 0.6, 1.0)
+        self.assertEqual(credits.first_card(Tape(sign=(995, 1000, sign), black=black, roll=roll), 1001), 1000.0)
+        self.assertEqual(credits.first_card(Tape(names=(960, 1000, sign), black=black, roll=roll), 1001), 960.0)      # names over the last scene
+
+    def test_faint_text_before_a_cut_is_story(self):
+        card = (1000, 1100, (150, 0.9, 30.0))
+        self.assertEqual(credits.first_card(Tape(faint=(998, 1000, (10, 0.86, 2.0)), card=card), 1000), 1000.0)
+        self.assertEqual(credits.first_card(Tape(faint=(998, 1000, (10, 0.3, 2.0)), card=card), 1000), 998.0)         # a name fading in on a plain card
+
+    def test_text_of_the_last_scene_before_a_cut_to_the_card_is_story(self):
+        text, cut, roll = (40, 0.8, 5.0), (1001, 1002, (0, 0.36, 63.0)), (1002, 1100, (90, 0.3, 3.0))
+        for start in (1002, 993):                              # the first detector was right, or it started on that text
+            self.assertEqual(credits.first_card(Tape(camera=(995, 1001, text), cut=cut, roll=roll), start), 1001.0, start)
+        self.assertEqual(credits.first_card(Tape(names=(960, 1001, text), cut=cut, roll=roll), 1002), 960.0)          # names over the last scene
+        cuts = {"cut%d" % t: (t, t + 1, (0, 0.8, 40.0)) for t in (986, 989, 992)}                                     # the same screen, seen before
+        self.assertEqual(credits.first_card(Tape(before=(980, 986, text), camera=(995, 1001, text), cut=cut, roll=roll, **cuts), 993), 1001.0)
+
+    def test_signs_in_quick_shots_that_end_just_before_the_card_are_story(self):
+        tape = Tape(signs=(994, 997, (40, 0.85, 30.0)), last=(997, 998, (18, 0.84, 35.0)), cut=(998, 999, (0, 0.12, 40.0)), roll=(999, 1100, (398, 0.09, 0.0)))
+        self.assertEqual(credits.first_card(tape, 999), 998.0)
+
+    def test_names_over_drawings_begin_at_the_black_gap(self):
+        tape = Tape(black=(996, 998, (0, 0.22, 0.5)), faint=(998, 1000, (20, 0.6, 25.0)), names=(1000, 1100, (34, 0.74, 23.0)))
+        self.assertEqual(credits.first_card(tape, 1000), 996.0)
+
+    def test_names_all_the_way_to_the_music_are_credits(self):
+        cuts = {"cut%d" % t: (t, t + 1, CUT) for t in (1008, 1014, 1021)}
+        self.assertEqual(credits.follow_music(Tape(**cuts, names=(1000, 1200, (40, 0.8, 5.0))), 1000, [(1031, 1200, 1.0)]), 1000)
+
+    def test_guest_names_before_the_shared_cards(self):
+        cards = Tape(black=(990, 994, BLACK), guests=(994, 1000, (132, 0.02, 0.5)), rest=(1000, 1100, (540, 0.08, 3.0)))
+        self.assertEqual(credits.names_before(cards, 1000.5), 990.0)
+        self.assertEqual(credits.names_before(Tape(rest=(1000, 1100, (540, 0.08, 3.0))), 1000.5), 1000.5)
+
+    def test_black_with_a_raised_level_belongs_to_the_credits(self):
+        roll = (1003, 1100, (40, 0.22, 1.0))
+        self.assertEqual(credits.first_card(Tape(black=(980, 1003, (0, 0.16, 0.0)), roll=roll), 1004), 1003.0 - credits.BRIDGE)
+        self.assertEqual(credits.first_card(Tape(night=(980, 1003, (0, 0.37, 0.0)), roll=roll), 1004), 1000.0)        # a still shot in the dark
+
+    def test_a_shot_in_the_dark_is_not_the_black_gap(self):
+        def dark(level, n):
+            return np.full((n, 36, 64), level, np.uint8)
+        self.assertEqual(shared.black_before(dark(17, 10), after=dark(7, 5)), 0)
+        self.assertEqual(shared.black_before(np.concatenate([dark(17, 10), dark(7, 5)])), 5)
+        self.assertEqual(shared.black_before(dark(17, 10), after=dark(120, 5)), 10)
+
+
+class DarkScene(unittest.TestCase):
+    def find(self, *parts):
+        """parts: (background level, seconds). Every frame carries some lettering. The card is known to last until second 4."""
+        def frames(path, start, length, fps, w, h, **k):
+            film = [level for level, seconds in parts for _ in range(int(seconds * fps))]
+            for level in film[int(start * fps):int((start + length) * fps)]:
+                f = np.full((h, w), level, np.uint8)
+                f[40:44, 40:80] = 200
+                yield f
+        with mock.patch.object(refine.media, "frames", frames):
+            return refine.dark_scene("x.mkv", 4.0, 8.0)
+
+    def test_a_scene_in_the_dark_after_a_card(self):
+        self.assertAlmostEqual(self.find((3, 4), (10, 6)), 4.0, delta=0.1)
+
+    def test_cards_on_black_are_no_scene(self):
+        self.assertIsNone(self.find((3, 10)))
+        self.assertIsNone(self.find((0, 4), (3, 6)))                    # two kinds of black
+        self.assertIsNone(self.find((3, 4), (10, 0.5), (3, 6)))         # a flash
+        self.assertIsNone(self.find((30, 4), (40, 6)))                  # the card is not on black
+
+
+class SharedCard(unittest.TestCase):
+    """The name of the episode or a quotation on black, right after the titles."""
+
+    def read(self, mine, near, before="scene", early=0.0):
+        """mine, near: (what, seconds) from the end of the titles on. what: "black", "scene", or a number for a card.
+        before: what the neighbours show until then. early: seconds by which it all comes sooner there."""
+        def frames(path, start, length, fps, w, h, **k):
+            film = [what for what, seconds in [(before, 5 - (0 if path == "x.mkv" else early))] + (mine if path == "x.mkv" else near) for _ in range(int(seconds * fps))]
+            at = int(round((start - 95) * fps))
+            for what in film[at:at + int(length * fps)]:
+                f = np.full((h, w), 120 if what == "scene" else 0, np.uint8)
+                for n in what if isinstance(what, tuple) else [what] if isinstance(what, int) else []:
+                    f[40:46, 10 + 30 * n:35 + 30 * n] = 220
+                yield f
+        with mock.patch.object(refine.media, "frames", frames):
+            return refine.shared_card("x.mkv", 100.0, [("a.mkv", 0.0), ("b.mkv", 0.0), ("c.mkv", 0.0)])
+
+    def test_a_quotation_is_read_out_at_its_own_length(self):
+        near = [("black", 0.5), (2, 7), ("scene", 40)]
+        self.assertAlmostEqual(self.read([("black", 0.5), (1, 16), ("black", 0.5), ("scene", 40)], near), 117.0, delta=0.3)
+
+    def test_a_title_that_builds_up_letter_by_letter(self):
+        mine = [(1, 1.5), ((1, 2), 1), ((0, 1, 2), 3), ("black", 1), ("scene", 40)]
+        self.assertAlmostEqual(self.read(mine, [("black", 0.5), (2, 7), ("scene", 40)]), 106.5, delta=0.3)
+
+    def test_the_card_comes_a_little_later_in_the_neighbours(self):
+        near = [("black", 2), (2, 5), ("scene", 40)]
+        self.assertAlmostEqual(self.read([(1, 3), ("black", 2), ("scene", 40)], near), 105.0, delta=0.3)
+
+    def test_what_is_no_shared_card_stays(self):
+        near = [("black", 0.5), (2, 7), ("scene", 40)]
+        self.assertIsNone(self.read([("black", 0.5), (1, 6), ("scene", 40)], [("scene", 60)]))         # only this episode has it
+        self.assertIsNone(self.read([("scene", 60)], near))
+        self.assertIsNone(self.read([("black", 0.5), (1, 60)], near))                                  # it never goes
+        self.assertAlmostEqual(self.read([(1, 4), (3, 4), ("scene", 40)], near), 104.0, delta=0.3)     # a date after the name
+
+    def test_the_card_comes_a_little_sooner_in_the_neighbours(self):
+        mine = [("black", 0.25), (1, 4), ("scene", 40)]
+        for early in (0.0, 0.25, 0.5):
+            self.assertAlmostEqual(self.read(mine, [("black", 0.25), (2, 4), ("scene", 40)], early=early), 104.25, delta=0.3)
+
+    def test_a_longer_name_in_the_neighbours_does_not_confirm_a_date(self):
+        self.assertIsNone(self.read([("black", 0.5), (1, 5), ("black", 1), ("scene", 40)], [(2, 3), ("scene", 40)], before=2))
+
+
+class BehindTheScenes(unittest.TestCase):
+    """200 seconds before the names: a calm story with bars, then quick pictures of the crew."""
+
+    def begin(self, crew_bars=False, quick=True):
+        def grab(path, start, length, rate):
+            out = []
+            for k in range(int(round(length * rate))):
+                t = start + k / rate + 1e-6
+                shot = ("crew", int((t - 150) / 0.8)) if t >= 150 and quick else ("last", int((t - 100) / 2.5)) if t >= 145 else ("story", int(t / 10))
+                f = np.random.default_rng(zlib.crc32(repr(shot).encode())).integers(40, 220, (36, 64)).astype(np.uint8)
+                if shot[0] != "crew" or crew_bars:
+                    f[:4] = f[-4:] = 0
+                out.append(f)
+            return np.stack(out)
+        with mock.patch.object(slides, "grab", grab):
+            return slides.behind_the_scenes("x.mkv", 220.0)
+
+    def test_the_last_shots_of_the_story_are_kept(self):
+        self.assertAlmostEqual(self.begin(), 150.0, delta=0.2)         # the quick cuts touch two shots of the last scene
+
+    def test_a_fast_scene_is_story(self):
+        self.assertIsNone(self.begin(crew_bars=True))
+        self.assertIsNone(self.begin(quick=False))
+
+
+class ShortTitle(unittest.TestCase):
+    """The name of the series on black, at another time in every episode."""
+
+    def clip(self, *parts):
+        """parts: (what, seconds). what: "black" or a number for lettering."""
+        out = []
+        for what, seconds in parts:
+            f = np.zeros((36, 64), np.uint8)
+            if what != "black":
+                f[14:20, 6 + 12 * what:20 + 12 * what] = 220
+            out += [f] * int(seconds * shared.FPS)
+        return np.stack(out)
+
+    def test_dark_places(self):
+        at = np.arange(0, 200, 2.0)
+        pictures = np.full((100, 36, 64), 120, np.uint8)
+        pictures[3:6] = 0                               # logos of the studio
+        pictures[50:60] = 0
+        pictures[80] = 0                                # a short black
+        self.assertEqual(titles.dark_places(at, pictures), [(98.0, 120.0)])
+        self.assertEqual(titles.dark_places(np.zeros(0), np.zeros((0, 36, 64), np.uint8)), [])
+
+    def test_lettering_the_neighbour_has_too(self):
+        self.assertTrue(titles.lettering_on_black(self.clip(("black", 3), (1, 4), ("black", 5))))
+        self.assertFalse(titles.lettering_on_black(self.clip(("black", 12))))
+        self.assertFalse(titles.lettering_on_black(np.random.default_rng(1).integers(0, 60, (60, 36, 64)).astype(np.uint8)))     # a dark scene
+        mine = self.clip(("black", 3), (1, 4), ("black", 5))
+        self.assertEqual(list(titles.same_lettering(mine, self.clip(("black", 1), (1, 4), ("black", 6)))), list(range(15, 35)))
+        self.assertIsNone(titles.same_lettering(mine, self.clip(("black", 1), (3, 4), ("black", 6))))      # a date of its own
+        self.assertIsNone(titles.same_lettering(mine, self.clip(("black", 12))))                           # black alone proves nothing
+
+    def test_a_night_scene_before_or_after_the_title_is_story(self):
+        fine = titles.FINE
+
+        def film(*parts):
+            out = []
+            for what, seconds in parts:
+                for k in range(int(seconds * fine)):
+                    f = np.full((90, 160), 120 if what == "day" else 2, np.uint8)
+                    if what == "night":                    # a few lights that move
+                        f[30:33, (5 * k) % 150:(5 * k) % 150 + 6] = 90
+                    elif what in ("logo", "name"):
+                        f[40:50, 30:60 if what == "logo" else 45] = 200
+                    out.append(f)
+            return out
+
+        def edges(*parts, at):
+            a, b = titles.edges_of(film(*parts), int(at[0] * fine), int(at[1] * fine) - 1)
+            return a / fine, b / fine
+        whole = (("day", 3), ("night", 4), ("black", 1), ("logo", 5), ("black", 1), ("name", 3), ("black", 1), ("day", 5))
+        self.assertEqual(edges(*whole, at=(8, 13)), (7.0, 18.0))
+        night = (("day", 3), ("black", 1), ("logo", 5), ("black", 1), ("night", 4), ("black", 1), ("day", 5))
+        self.assertEqual(edges(*night, at=(4, 9)), (3.0, 10.0))
+        self.assertIsNone(titles.edges_of(film(("day", 8), ("logo", 8), ("day", 10)), 8 * fine, 16 * fine - 1))     # no black: unknown edges
+
+    def test_the_neighbours_must_mean_the_same_lettering(self):
+        r = np.arange
+        self.assertEqual(titles.together([[r(0, 15)], [r(30, 45)]]), [])
+        self.assertEqual(titles.together([[r(0, 15), r(30, 45)], [r(30, 45)], [r(30, 45)], []])[0], (3, 30.0, 44.0))
+        cards = [r(k, k + 15) for k in (0, 15, 30, 45)]
+        self.assertEqual(titles.together([[np.concatenate(cards[::2])], [np.concatenate(cards[1::2])]]), [])       # taking turns
+        self.assertEqual(titles.together([[r(0, 60)], [r(0, 15)]]), [(2, 0.0, 14.0)])                               # one goes on alone
+        self.assertEqual(titles.together([]), [])
+        self.assertFalse(titles.lettering_on_black(np.zeros((0, 36, 64), np.uint8)))
+
+    def film(self, *parts, level=2, spot=False):
+        out = []
+        for what, seconds in parts:
+            for k in range(int(seconds * titles.FINE)):
+                f = np.full((90, 160), 120 if what == "day" else level, np.uint8)
+                if what == "logo":
+                    f[40:50, 30:60] = 200
+                elif what == "walker":                     # a dim light that moves on a nearly even background
+                    f[30:40, (3 * k) % 140:(3 * k) % 140 + 10] = 60
+                elif what == "figure":                     # somebody dark walks by
+                    f[30:42, (2 * k) % 140:(2 * k) % 140 + 6] = 0
+                elif what == "typed":                      # the name of the episode, letter by letter
+                    f[60:66, 20:24 + min(80, 2 * k)] = 200
+                elif what == "slides in":                  # it comes in from the side within a second and then stands
+                    at = 20 + max(0, 60 - 5 * k)
+                    f[60:66, at:at + 40] = 200
+                elif what == "quick":                      # the same within half a second
+                    at = 20 + max(0, 60 - 10 * k)
+                    f[60:66, at:at + 40] = 200
+                elif what == "lights then a date":
+                    if k < 3 * titles.FINE:
+                        f[30:34, (3 * k) % 140:(3 * k) % 140 + 8] = 90
+                    else:
+                        f[60:66, 40:90] = 200
+                elif what == "door":                       # a dark edge that grows from the side
+                    f[:, :4 + k] = 0
+                elif what == "slow":                       # the same within two seconds
+                    at = 20 + max(0, 72 - 3 * k)
+                    f[60:66, at:at + 40] = 200
+                elif what == "window":                     # a lit window, and somebody dark walks by
+                    f[10:16, 120:130] = 90
+                    f[40:60, (2 * k) % 100:(2 * k) % 100 + 6] = 0
+                if spot and what != "day":
+                    f[5, 5] = 36
+                out.append(f)
+        return out
+
+    def test_noise_in_the_black_and_a_dim_scene_after_the_title(self):
+        fine, parts = titles.FINE, (("day", 3), ("black", 1), ("logo", 12), ("black", 1), ("day", 5))
+        for more in ({}, {"level": 16}, {"level": 16, "spot": True}):
+            self.assertEqual(titles.edges_of(self.film(*parts, **more), 4 * fine, 16 * fine - 1), (3 * fine, 17 * fine), more)
+        for what in ("walker", "figure", "window"):
+            scene = (("day", 3), ("black", 1), ("logo", 12), (what, 3), ("black", 1), ("day", 5))
+            self.assertIsNone(titles.edges_of(self.film(*scene, level=16), 4 * fine, 16 * fine - 1), what)
+        for what in ("typed", "slides in"):
+            name = (("day", 3), ("black", 1), ("logo", 4), (what, 8), ("black", 1), ("day", 5))
+            self.assertEqual(titles.edges_of(self.film(*name), 4 * fine, 8 * fine - 1), (3 * fine, 17 * fine), what)
+        name = (("day", 3), ("black", 1), ("logo", 4), ("slow", 6), ("black", 1), ("day", 5))
+        self.assertIsNone(titles.edges_of(self.film(*name), 4 * fine, 8 * fine - 1))       # known limit: no marker for a slow entrance
+        scene = (("day", 3), ("black", 1), ("logo", 4), ("lights then a date", 7), ("black", 1), ("day", 5))
+        self.assertIsNone(titles.edges_of(self.film(*scene), 4 * fine, 8 * fine - 1))
+        scene = (("day", 3), ("black", 1), ("logo", 12), ("black", 1), ("door", 3), ("day", 5))
+        found = titles.edges_of(self.film(*scene, level=16), 4 * fine, 16 * fine - 1)
+        self.assertTrue(found is None or found[1] <= 17.5 * fine, found)                    # a door that closes is story
+        scene = (("day", 3), ("black", 1), ("logo", 4), ("quick", 7), ("walker", 2), ("black", 1), ("day", 5))
+        self.assertIsNone(titles.edges_of(self.film(*scene), 4 * fine, 8 * fine - 1))      # a light that moves after the name
+        name = (("day", 3), ("black", 1), ("logo", 8), ("quick", 2.5), ("black", 1), ("day", 5))
+        self.assertEqual(titles.edges_of(self.film(*name), 4 * fine, 12 * fine - 1), (3 * fine, int(15.5 * fine)))
+
+    def test_a_date_after_the_title_is_story(self):
+        fine = titles.FINE
+        near = (("day", 3), ("black", 1), ("logo", 12), ("black", 1), ("typed", 4), ("black", 1), ("day", 5))
+        touch = (("day", 3), ("black", 1), ("logo", 12), ("typed", 4), ("black", 1), ("day", 5))
+        self.assertEqual(titles.edges_of(self.film(*near), 4 * fine, 16 * fine - 1, cards=False), (3 * fine, 17 * fine))
+        self.assertIsNone(titles.edges_of(self.film(*touch), 4 * fine, 16 * fine - 1, cards=False))
+        title = [(100.0, self.clip(("black", 3), (1, 4), ("black", 9)))]
+        for theirs, want in ((None, False), (1.5, True), (9.0, False)):       # the neighbours: no card, one there too, one much later
+            asked = []
+            with mock.patch.multiple(titles, clips=lambda p: title, fade_in=lambda p, t: t, next_card=lambda p, t: 1.0 if p == "x" else theirs,
+                                     plain_around=lambda p, a, b, cards: asked.append(cards)):
+                titles.find_title("x", ["a", "b"])
+            self.assertEqual(asked, [want])
+
+    def test_a_name_that_fades_in_after_the_title(self):
+        fine, rnd = titles.FINE, np.random.default_rng(4)
+        film = self.film(("day", 3), ("black", 1), ("logo", 5), ("black", 2))
+        for k in range(4 * fine):                          # noise, and lettering that needs a second to come up
+            f = rnd.integers(0, 5, (90, 160)).astype(np.uint8)
+            f[60:66, 40:90] = 4 + min(fine, k + 1) * 196 // fine
+            film.append(f)
+        film += self.film(("black", 1), ("day", 5))
+        self.assertEqual(titles.edges_of(film, 4 * fine, 9 * fine - 1), (3 * fine, 16 * fine))
+        self.assertEqual(titles.edges_of(film, 4 * fine, 9 * fine - 1, cards=False)[0], 3 * fine)
+        self.assertLessEqual(titles.edges_of(film, 4 * fine, 9 * fine - 1, cards=False)[1], 11.5 * fine)      # it may be a date
+
+    def test_other_lettering_after_the_shared_one(self):
+        def after(*parts):
+            film = self.film(("logo", 1), *parts)
+            with mock.patch.object(titles.media, "frames", lambda p, t, n, fps, w, h, **k: iter(film[::titles.FINE // fps])):
+                return titles.next_card("x.mkv", 100.0)
+        self.assertAlmostEqual(after(("black", 1), ("typed", 4), ("day", 3)), 2.0, delta=0.3)
+        self.assertIsNone(after(("logo", 3), ("black", 1), ("day", 5)))
+        self.assertIsNone(after(("black", 2)))
+
+    def test_two_neighbours_must_have_it(self):
+        title, other = [(100.0, self.clip(("black", 3), (1, 4), ("black", 9)))], [(50.0, self.clip(("black", 3), (3, 4), ("black", 9)))]
+
+        def find(*near, edges=(100.5, 116.0)):
+            films = {"x": title, **{str(k): c for k, c in enumerate(near)}}
+            with mock.patch.multiple(titles, clips=films.get, plain_around=lambda p, a, b, cards: edges, fade_in=lambda p, t: t, next_card=lambda p, t: None):
+                return titles.find_title("x", [str(k) for k in range(len(near))])
+        self.assertEqual((find(title, title, other)["start"], find(title, title, other)["end"]), (100.5, 116.0))
+        self.assertIsNone(find(title, other, other))
+        self.assertIsNone(find(title, title, edges=(100.5, 108.0)))      # too short to be worth a button
+        self.assertIsNone(find(title, title, edges=None))
+
+
+class BrokenSound(unittest.TestCase):
+    def test_other_sound_for_a_few_seconds_inside_the_opening(self):
+        n = int(300 / intro.STEP)
+        at = [int(s / intro.STEP) for s in (0, 17, 23.5, 212)]
+        whole, split = [(at[0], at[3])], [(at[0], at[1]), (at[2], at[3])]
+        self.assertLess(intro.consensus([whole] * 3 + [split] * 4, n)[0], 1.0)
+        self.assertGreater(intro.consensus([whole] + [split] * 6, n)[0], 20.0)      # one episode alone proves nothing
+
+
+class OwnCard(unittest.TestCase):
+    """The name of the episode on a picture of its own, between the shared titles and the story."""
+
+    def same(self, why, *gone, own=103.0, dark=1.0, extra=(), until=104.5):
+        """The card of this episode is gone at `own`, that of each neighbour at `gone`. dark: seconds of black after the own card
+        (the neighbours have one second). extra: more cuts in the neighbours."""
+        def events(f):
+            name, lo = f
+            first = own if name == "x.mkv" else name
+            a = round((first - lo) * refine.FPS)
+            if why == "black":
+                return [round((x - lo) * refine.FPS) for x in (extra if name != "x.mkv" else ())], [(a, a + round((dark if name == "x.mkv" else 1.0) * refine.FPS))]
+            return sorted([a] + [round((x - lo) * refine.FPS) for x in (extra if name != "x.mkv" else ())]), []
+        at = own + dark if why == "black" else own
+        with mock.patch.multiple(refine, frames=lambda path, lo, length: (path, lo), events=events):
+            return refine.same_moment("x.mkv", 100.0, at, why, [(x, 0.0) for x in gone], until)
+
+    def test_the_card_goes_away_at_the_same_moment(self):
+        for why in ("black", "cut"):
+            self.assertTrue(self.same(why, 103.0, 103.1, 102.9), why)
+            self.assertTrue(self.same(why, 103.0, 103.0, 105.2), why)        # two of three are enough
+        self.assertTrue(self.same("black", 103.0, 103.0, 103.0, dark=3.5))   # the first scene starts in the dark
+
+    def test_a_first_scene_is_no_card(self):
+        for why in ("black", "cut"):
+            self.assertFalse(self.same(why, 103.0, 104.1, 105.2), why)       # one of three
+            self.assertFalse(self.same(why, 103.0, 105.2), why)              # one of two
+            self.assertFalse(self.same(why, 103.0), why)                     # too few to tell
+            self.assertFalse(self.same(why, 103.0, 103.0, until=102.0), why) # long after the music
+        self.assertFalse(self.same("cut", 103.0, 103.0, extra=(102.0,)))     # several shots
+        self.assertTrue(self.same("black", 103.0, 103.0, extra=(102.0,)))    # lights that flicker on the card; lettering() asks for its text
+        self.assertFalse(self.same("audio", 103.0, 103.0))
+
+
 class WalkBack(unittest.TestCase):
     def test_faint_text_and_plain_pictures_are_followed_a_few_seconds_only(self):
         class Long:
@@ -150,8 +511,8 @@ class BrokenReading(unittest.TestCase):
 class MusicAndCards(unittest.TestCase):
     STORY, TEXT, BLACK, CUT = (0, 0.9, 0.0), (credits.CARD + 10, 0.3, 0.0), (0, 0.02, 0.0), (0, 0.9, 40.0)
 
-    def answer(self, special, runs, segments=()):
-        """special: {second: reading}, everything else is story."""
+    def answer(self, special, runs, segments=(), lights=()):
+        """special: {second: reading}, everything else is story. lights: seconds at which text is only a flicker of lights."""
         class T:
             data = dict.fromkeys(range(990, 1000))
 
@@ -164,8 +525,15 @@ class MusicAndCards(unittest.TestCase):
             def at(self, t):
                 return special.get(t, MusicAndCards.STORY)
         with mock.patch.multiple(credits, detect=mock.Mock(return_value={"segments": list(segments)}), logo_mask=mock.Mock(), Tape=T,
-                                 snap=lambda p, t, k, d: (t, "audio"), walk_back=lambda p, t: t):
+                                 snap=lambda p, t, k, d: (t, "audio"), walk_back=lambda p, t: t,
+                                 flickers=lambda p, a, b, logo: int(a) in lights, behind_the_scenes=lambda p, t: None):
             return credits.refined_credits("x.mkv", 1000.0, runs)
+
+    def test_lights_taken_for_names_give_way_to_the_real_names(self):
+        special = {t: (credits.CARD + 10, 0.55, 5.0) for t in range(800, 822)}         # lights of a harbour behind the last scene
+        special.update({t: self.TEXT for t in range(900, 1000)})
+        self.assertEqual(self.answer(special, [], [(800.0, 1000.0)], lights=range(795, 825))["start"], 900.0)
+        self.assertEqual(self.answer(special, [], [(800.0, 1000.0)])["start"], 800.0)      # real names before a scene stay
 
     def test_a_black_moment_does_not_turn_music_into_credits(self):
         music = [(830.0, 900.0, 0.9)]
@@ -527,6 +895,21 @@ class SharedPicture(unittest.TestCase):
                                  lettered=lambda path, lo, length, fps: np.ones(int(length * fps) + 1, bool)):
             self.assertEqual(shared.opening_last("x.mkv", 100.0, [("a", 0), ("b", 0)]), 100.0)
 
+    def test_names_of_its_own_at_the_edges_of_the_opening(self):
+        for first, want in ((103, 103.0), (107, None), (118, None)):      # far from the sound the picture does not move the start
+            def frames(path, pairs, lo, length, fps, soft):
+                return [np.arange(lo, lo + length, 1 / fps) >= first] * 2
+            with mock.patch.multiple(shared, equal_frames=frames, lettered=lambda path, lo, length, fps: np.full(int(length * fps), 2)):
+                got = shared.opening_start("x.mkv", 100.0, [("a", 0), ("b", 0)])
+            self.assertEqual(got and round(got), want, first)
+        others = [("n%d.mkv" % k, None) for k in range(7)]
+        for last, want in ((98.0, 110.0), (90.0, 110.0), (104.0, 104.0)):  # changing names, then a clear cut with the end of the music
+            with mock.patch.multiple(skipmark, shared_sound=lambda *a: (60.0 - skipmark.LAG, 110.0 - skipmark.LAG, 7), opening_pairs=lambda *a, **k: [],
+                                     same_opening=lambda *a: ["n0.mkv", "n1.mkv"], opening_start=lambda *a: None, opening_last=lambda *a: last,
+                                     own_picture=lambda *a: True, same_moment=lambda *a: False, shared_card=lambda *a: None,
+                                     opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "cut")):
+                self.assertEqual(skipmark.find_intro("x.mkv", 2600.0, [], others)["end"], want, last)
+
     def test_titles_that_go_on_after_the_shared_sound(self):
         def frames(path, pairs, lo, length, fps, soft):       # the same picture until second 170, the shared sound ends at 100
             return [np.arange(lo, lo + length, 1 / fps) < 170] * 2
@@ -535,18 +918,72 @@ class SharedPicture(unittest.TestCase):
 
     def test_music_under_different_scenes_is_not_an_opening(self):
         for shares, want in (((0.0, 0.0, 0.0), False), ((0.6, 0.5, 0.6), True), ((0.9, 0.0, 0.0), False), ((), False)):
-            same = [np.arange(100) < 100 * v for v in shares]
-            with mock.patch.object(shared, "equal_frames", return_value=same):
-                self.assertEqual(shared.same_opening("x.mkv", 148.0, 187.0, []), want, shares)
+            self.assertEqual(self.opening_with(shares), want, shares)
+
+    def opening_with(self, shares, end=187.0):
+        """same_opening() when neighbour k shows the same picture for shares[k] of the time."""
+        def frames(path, pairs, lo, length, fps=shared.FPS, soft=False):
+            return [np.arange(int(length * fps)) < length * fps * share for share, _ in pairs]
+        with mock.patch.object(shared, "equal_frames", frames):
+            return bool(shared.same_opening("x.mkv", 148.0, end, [(v, 0.0) for v in shares], len(shares)))
+
+    def test_a_season_with_two_versions_of_its_opening(self):
+        self.assertTrue(self.opening_with((0.9, 0.1, 0.1, 0.9, 0.9, 0.9, 0.9)))        # the closest neighbours have the other version
+        self.assertFalse(self.opening_with((0.0,) * 7))
+
+    def test_a_version_of_the_opening_that_only_two_episodes_have(self):
+        self.assertTrue(self.opening_with((0.1, 0.6, 0.1, 0.0, 0.0, 0.0, 0.0)))
+        self.assertFalse(self.opening_with((0.1, 0.4, 0.1, 0.0, 0.0, 0.0, 0.0)))       # not the same for half of the time
+        self.assertFalse(self.opening_with((0.6, 0.0, 0.0, 0.0)))                      # too few neighbours to say so
+        self.assertFalse(self.opening_with((0.6,) + (0.0,) * 6, end=170.0))            # too short
+
+    def test_a_dark_last_scene_is_not_the_black_gap(self):
+        scene = np.full((20, shared.H, shared.W), 6, np.uint8)
+        scene[:, 10:16, 20:30] = 27                    # a man with a lantern in a dark doorway
+        self.assertEqual(shared.black_before(scene), 0)
+        self.assertEqual(shared.black_before(np.full((20, shared.H, shared.W), 24, np.uint8)), 20)      # black at a raised level
+
+    def picture(self, *seed):
+        return np.random.default_rng(zlib.crc32(repr(seed).encode())).integers(30, 220, (shared.H, shared.W)).astype(np.uint8)
+
+    def test_closing_picture_out_of_step_with_the_music(self):
+        def grab(path, start, length, fps=shared.FPS):         # the titles begin at second 30, in the neighbours at 31
+            begin = 30 if path == "x.mkv" else 31
+            times = [start + k / fps + 1e-6 for k in range(int(round(length * fps)))]
+            return np.stack([self.picture("titles", int(t - begin)) if t >= begin else self.picture(path, int(t)) for t in times])
+        with mock.patch.object(shared, "grab", grab):
+            pairs = [("a.mkv", 0.0), ("b.mkv", 0.0)]
+            mine, others = shared.side_by_side("x.mkv", pairs, 15.0, 40.0)
+            for (_, shift), first in shared.drifted(mine, others):
+                self.assertAlmostEqual(shift, 1.0, delta=0.21)
+                self.assertAlmostEqual(15 + first / shared.FPS, 30.0, delta=0.21)
+            self.assertEqual(len(shared.drifted(mine, others)), 2)
+            for lo in (15.0, 1.0):                             # the wider reading gives the same answer as one made for it, also near the start
+                one, two = shared.in_step(*shared.side_by_side("x.mkv", pairs, lo, 40.0)), shared.equal_frames("x.mkv", pairs, lo, 40.0)
+                self.assertEqual([len(x) for x in one], [200, 200])
+                self.assertTrue(all((p == q).all() for p, q in zip(one, two)))
+        with mock.patch.object(shared, "grab", lambda path, start, length, fps=shared.FPS: np.zeros((int(length * fps), shared.H, shared.W), np.uint8)):
+            self.assertEqual(shared.drifted(*shared.side_by_side("x.mkv", pairs, 15.0, 40.0)), [])       # black is alike everywhere
+
+    def test_the_cut_that_opens_a_fast_title(self):
+        def film(shared_title):
+            def frames(path, start, length):                   # the cut comes two frames later in the neighbours
+                cut = 98 if path == "x.mkv" else 98 + 2 / shared.FINE
+                times = [start + k / shared.FINE + 1e-6 for k in range(int(round(length * shared.FINE)))]
+                return np.stack([self.picture("title" if shared_title else path + "after") if t >= cut else self.picture(path) for t in times]).astype(np.int16)
+            return frames
+        for shared_title, want in ((True, 98.0), (False, 100.0)):      # a cut at the same moment into other pictures says nothing
+            with mock.patch.object(shared, "frames", film(shared_title)):
+                self.assertAlmostEqual(shared.shared_cut("x.mkv", 100.0, [("a.mkv", 0.0), ("b.mkv", 0.0)]), want, delta=0.1)
 
     def test_two_neighbours_are_enough_when_the_picture_agrees(self):
         others = [("n%d.mkv" % k, None) for k in range(7)]
         with mock.patch.multiple(skipmark, exact_runs=mock.Mock(return_value=[]), consensus=mock.Mock(return_value=(100.0, 160.0, 2)),
                                  opening_pairs=mock.Mock(return_value=[]), opening_start=mock.Mock(return_value=None),
                                  opening_last=mock.Mock(return_value=None), opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "cut")):
-            with mock.patch.object(skipmark, "same_opening", return_value=True):
+            with mock.patch.object(skipmark, "same_opening", return_value=["n0.mkv", "n1.mkv"]):
                 self.assertEqual(skipmark.find_intro("x.mkv", 2600.0, [], others)["confidence"], "medium")
-            with mock.patch.object(skipmark, "same_opening", return_value=False):
+            with mock.patch.object(skipmark, "same_opening", return_value=[]):
                 self.assertIsNone(skipmark.find_intro("x.mkv", 2600.0, [], others))
 
     def test_same_opening_in_another_brightness(self):
@@ -759,6 +1196,59 @@ class Memory(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             got, kept = self.analyze(d, RuntimeError("no audio fingerprint: ffmpeg exit code 1"))
             self.assertEqual((got["intro"], got["credits"]["start"], kept), (None, 2500.0, False))
+            self.assertNotIn("failed", got)                            # one neighbour is too few for an opening, so none was lost
+
+    def test_half_an_answer_is_told_apart_from_no_marker(self):
+        opening = {"start": 1.0, "end": 60.0, "confidence": "high", "method": "m"}
+        for problem, failed, kept in (("reading the video took too long", ["credits"], False), ("Invalid data found", None, True)):
+            with tempfile.TemporaryDirectory() as d:
+                video = os.path.join(d, "x.mkv")
+                open(video, "w").close()
+                with mock.patch.multiple(skipmark, CACHE=os.path.join(d, "cache"), duration_of=lambda p: 2600.0, neighbours=lambda p, trouble=None: ["n.mkv"],
+                                         head=lambda p, n: np.zeros(5, np.uint32), find_opening=lambda *a: opening,
+                                         find_credits=mock.Mock(side_effect=RuntimeError(problem))):
+                    got = skipmark.analyze(video)
+                self.assertEqual((got["intro"], got["credits"], got.get("failed"), os.path.isdir(os.path.join(d, "cache"))), (opening, None, failed, kept))
+
+    def test_one_neighbour_that_cannot_be_read_now(self):
+        def ask(bad, problem="reading took too long", opening=None, folder=None, names=("a.mkv", "b.mkv", "c.mkv")):
+            def head(path, n):
+                if os.path.basename(path) == bad:
+                    raise RuntimeError(problem)
+                return np.zeros(5, np.uint32)
+
+            def near(path, trouble=None):
+                if folder and trouble is not None:
+                    trouble.append(folder)
+                return [] if folder else list(names)
+            with tempfile.TemporaryDirectory() as d:
+                video = os.path.join(d, "x.mkv")
+                open(video, "w").close()
+                with mock.patch.multiple(skipmark, CACHE=os.path.join(d, "cache"), duration_of=lambda p: 2600.0, neighbours=near, head=head,
+                                         find_opening=lambda *a: opening, find_credits=lambda p, n: {"start": 2500.0, "end": 2600.0}):
+                    return skipmark.analyze(video).get("failed")
+        self.assertEqual(ask("c.mkv"), ["intro"])                  # two are left, but the lost one may be the one that has the opening
+        self.assertIsNone(ask("c.mkv", opening={"start": 1.0, "end": 60.0}))
+        self.assertIsNone(ask("c.mkv", problem="Invalid data found"))
+        self.assertIsNone(ask(None))
+        self.assertIsNone(ask("a.mkv", names=("a.mkv",)))          # one neighbour is too few for an opening anyway
+        self.assertEqual(ask(None, folder="the folder could not be read"), ["intro"])
+
+    def test_the_server_does_not_pass_on_half_an_answer(self):
+        with tempfile.TemporaryDirectory() as d:
+            video = os.path.join(d, "x.mkv")
+            open(video, "w").close()
+            body = server.json.dumps({"path": video}).encode()
+            for failed, code in ((["credits"], 500), (None, 200)):
+                found = {"intro": None, "credits": None, "notes": ["busy"], **({"failed": failed} if failed else {})}
+                h, sent = server.Handler.__new__(server.Handler), []
+                h.path, h.headers, h.rfile = "/analyze", {"Content-Length": str(len(body))}, mock.Mock(read=lambda n: body)
+                h.allowed, h.reply = lambda: True, lambda c, b, *a: sent.append(c)
+                with mock.patch.object(server, "analyze", return_value=found), mock.patch.object(server, "folders", lambda: []), \
+                        mock.patch.object(server.sys, "stderr", mock.Mock()), mock.patch.multiple(server.Handler, last=None, done=0, refused={}):
+                    h.do_POST()
+                    h.do_POST()                            # a fault that stays does not hold back the rest for ever
+                self.assertEqual(sent, [code, 200])
 
     def test_changed_neighbour_asks_for_a_new_answer(self):
         with tempfile.TemporaryDirectory() as d:
@@ -863,6 +1353,312 @@ class Edl(unittest.TestCase):
             with open(out) as f:
                 self.assertEqual(f.read(), "1.000\t60.500\t3\n2400.000\t2500.000\t3\n")
             self.assertIsNone(skipmark.write_edl(r))
+
+
+class ClosingMontage(unittest.TestCase):
+    def scene(self, n, seed=5):
+        return np.random.default_rng(seed).integers(40, 200, (n, 36, 64)).astype(np.uint8)
+
+    def pictures(self, n, stay=30, melt=0):
+        """n pictures of `stay` frames each; the last `melt` frames of each one fade into the next."""
+        pics, out = self.scene(n, 9).astype(float), []
+        for k in range(n):
+            fade = melt if k < n - 1 else 0
+            out += [pics[k]] * (stay - fade) + [pics[k] + (pics[k + 1] - pics[k]) * j / (fade + 1) for j in range(1, fade + 1)]
+        return np.stack(out).astype(np.uint8)
+
+    def test_a_row_of_frozen_pictures(self):
+        (first, last), = slides.rows_of(np.concatenate([self.scene(100), self.pictures(8), self.scene(100, 6)]))["frozen"]
+        self.assertAlmostEqual(first, 100, delta=5)
+        self.assertAlmostEqual(last, 340, delta=5)
+
+    def test_a_quiet_last_shot_before_the_frozen_pictures_is_story(self):
+        for stay in (20, 40, 46):
+            shot = np.repeat(self.scene(1, 77), stay, axis=0)
+            (first, _), = slides.rows_of(np.concatenate([self.scene(100), shot, self.pictures(8), self.scene(100, 6)]))["frozen"]
+            self.assertAlmostEqual(first, 100 + stay, delta=5)
+
+    def test_two_quiet_shots_before_a_few_pictures(self):
+        shots = [np.repeat(self.scene(1, 70 + k), stay, axis=0) for k, stay in enumerate((35, 42))]
+        rows = slides.rows_of(np.concatenate([self.scene(100), *shots, self.pictures(3, stay=26), self.scene(100, 6)]))["frozen"]
+        self.assertTrue(all(first >= 172 for first, _ in rows), rows)          # both are story
+
+    def test_the_first_melting_picture_counts_for_the_overlap(self):
+        a = np.zeros((300, 36, 64), np.uint8)
+        a[:] = self.scene(1, 5)[0]
+        with mock.patch.multiple(slides, dissolve_rows=lambda x, near: [(120, 150, 180, 210, 240)], first_picture=lambda x, near, dark, p: 90,
+                                 frozen_rows=lambda near, spread: [(20, 110)]):
+            self.assertEqual(slides.rows_of(a)["frozen"], [])
+
+    def test_pictures_that_melt_begin_with_the_first_one(self):
+        (first, _), = slides.rows_of(np.concatenate([self.scene(100), self.pictures(7, melt=9), self.scene(100, 6)]))["dissolve"]
+        self.assertAlmostEqual(first, 100, delta=5)
+
+    def test_the_black_gap_before_the_pictures_belongs_to_them(self):
+        black = np.zeros((10, 36, 64), np.uint8)
+        (first, _), = slides.rows_of(np.concatenate([self.scene(100), black, self.pictures(7, melt=9)]))["dissolve"]
+        self.assertAlmostEqual(first, 100, delta=2)
+
+    def test_names_on_plain_cards_are_no_montage(self):
+        rnd, cards = np.random.default_rng(4), np.zeros((8, 36, 64), np.uint8)
+        cards[rnd.random(cards.shape) < 0.1] = 200
+        self.assertEqual(slides.rows_of(np.repeat(cards, 30, axis=0)), {"frozen": [], "dissolve": []})
+
+    def test_story_and_a_few_held_shots_are_no_montage(self):
+        for a in (self.scene(400), np.concatenate([self.scene(100), self.pictures(3), self.scene(100, 6)]), self.scene(5)):
+            self.assertEqual(slides.rows_of(a), {"frozen": [], "dissolve": []})
+
+    def test_soft_shots_in_a_story_are_no_montage(self):
+        def row(stays, moves=0.0):
+            """near and x as rows_of() makes them, with soft changes after each stay and `moves` between them."""
+            pics = self.scene(len(stays) + 1, 9).reshape(len(stays) + 1, -1).astype(np.float32)
+            out = [pics[0]] * 30
+            for k, n in enumerate(stays):
+                out += [pics[k] + (pics[k + 1] - pics[k]) * j / 10 for j in range(1, 10)] + [pics[k + 1]] * (n - 9)
+            x = np.stack(out + [pics[-1]] * 20)
+            x -= x.mean(1, keepdims=True)
+            x /= x.std(1)[:, None]
+            return slides.dissolve_rows(x, np.maximum(slides.unlike(x, 4), moves))
+        self.assertEqual(len(row([30] * 7)), 1)
+        self.assertEqual(row([30] * 7, moves=0.1), [])                  # the shots move
+        self.assertEqual(row([18, 44, 18, 44, 18, 44, 18]), [])         # no even pace
+        self.assertEqual(row([30] * 4), [])                             # too few
+
+    def ask(self, others, before=None, own=(900.0, 930.0)):
+        """others: what each neighbour has near its end: a kind, None, or an error."""
+        def late(path):
+            found = "frozen" if path == "me" else others[int(path)]
+            if isinstance(found, Exception):
+                raise found
+            return {kind: [own] if kind == found else [] for kind in ("frozen", "dissolve")}
+        with mock.patch.object(slides, "late_rows", late):
+            return slides.montage("me", 1000.0, [str(k) for k in range(len(others))], before)
+
+    def test_the_neighbours_must_have_one_too(self):
+        row = (900.0, 930.0)
+        self.assertEqual(self.ask(["frozen", None, "frozen", None]), row)
+        self.assertEqual(self.ask([RuntimeError("damaged"), "frozen", "frozen"]), row)
+        for others in (["frozen"], ["frozen", None, None, None], ["dissolve"] * 4, []):
+            self.assertIsNone(self.ask(others), others)
+
+    def test_only_a_montage_before_the_credits_counts(self):
+        self.assertEqual(self.ask(["frozen"] * 4, 960.0), (900.0, 930.0))
+        for before in (900.5, 850.0, 700.0):
+            self.assertIsNone(self.ask(["frozen"] * 4, before), before)
+
+    def test_a_scene_between_the_montage_and_the_credits_is_not_skipped(self):
+        def answer(got, scene=False):
+            with mock.patch.multiple(credits, titled_credits=lambda *a: got, montage=lambda *a: (900.0, 930.0), scene_between=lambda *a: scene):
+                found = credits.refined_credits("x.mkv", 1000.0, [])
+                return found["start"], found["end"]
+        self.assertEqual(answer(None), (900.0, 930.0))
+        self.assertEqual(answer({"start": 970.0, "end": 1000.0, "plex_style": None}), (900.0, 930.0))
+        self.assertEqual(answer({"start": 932.0, "end": 1000.0, "plex_style": None}), (900.0, 1000.0))
+        self.assertEqual(answer({"start": 933.0, "end": 1000.0, "plex_style": None}, scene=True), (900.0, 930.0))      # a last shot in the gap
+        for start in (920.0, 930.0):                       # names that begin inside the row: there is no gap to look at
+            self.assertEqual(answer({"start": start, "end": 1000.0, "plex_style": None}, scene=True), (900.0, 1000.0))
+
+    def test_a_last_shot_between_the_pictures_and_the_names(self):
+        still, black = np.repeat(self.scene(1), 15, axis=0), np.zeros((15, 36, 64), np.uint8)
+        noise = np.clip(np.random.default_rng(5).normal(16, 3, (24, 36, 64)), 0, 255).astype(np.uint8)
+        for parts, want in (((still, black), False), ((still,), False), ((black,), False), ((still, self.scene(25, 7)), True),
+                            ((still, np.repeat(self.scene(1, 7), 20, axis=0)), True), ((black[:0],), True), ((noise,), False),
+                            ((still, np.repeat(self.scene(1, 7), 5, axis=0)), True), ((np.repeat(self.scene(5, 8), 4, axis=0),), True)):
+            with mock.patch.object(slides, "grab", lambda *a: np.concatenate(parts)):
+                self.assertEqual(slides.scene_between("x.mkv", 930.0, 933.0), want)
+
+    def test_a_night_scene_before_the_pictures_is_story(self):
+        night = np.full((120, 36, 64), 2, np.uint8)
+        for k, f in enumerate(night):                      # somebody walks through a dark room
+            f[12:24, k % 50:k % 50 + 10] = 24
+        black = np.zeros((10, 36, 64), np.uint8)
+        (first, _), = slides.rows_of(np.concatenate([self.scene(100), night, black, self.pictures(7, melt=9)]))["dissolve"]
+        self.assertGreaterEqual(first, 218)
+
+    def test_a_last_shot_that_melts_into_the_first_picture_is_story(self):
+        for seed in range(4):
+            back, walk = self.scene(1, 30 + seed)[0], []
+            for k in range(40):                            # somebody walks through a bright room
+                f = back.copy()
+                f[12:24, 5 + k:15 + k] = 0
+                walk.append(f)
+            pics, row = [walk[-1], *self.scene(8, 40 + seed)], []
+            for p, q in zip(pics, pics[1:]):
+                p, q = p.astype(np.float32), q.astype(np.float32)
+                row += [p + (q - p) * j / 8 for j in range(1, 8)] + [q] * 23
+            found = slides.rows_of(np.concatenate([self.scene(60, 3), np.stack(walk), np.stack(row).astype(np.uint8)]))["dissolve"]
+            self.assertEqual(len(found), 1, seed)
+            self.assertGreaterEqual(found[0][0], 95, seed)
+
+    def test_walking_in_and_standing_still(self):
+        self.assertTrue(slides.story_shot([0.1] * 7 + [0.0] * 25))
+        self.assertFalse(slides.story_shot([0.4] * 4 + [0.0] * 30))        # a closing picture that opens with a flash
+        self.assertFalse(slides.story_shot([]))
+
+    def test_the_first_picture_is_as_long_in_most_neighbours(self):
+        def ask(own, others, before=None, black=1.0):
+            """own, others: seconds the first picture stays; it is there at 900. None: no row."""
+            def late(path):
+                stays = own if path == "me" else others[int(path)]
+                return {"frozen": [], "dissolve": [] if stays is None else [(900.0 - black, 930.0, 900.0, 900.0 + stays)]}
+            with mock.patch.object(slides, "late_rows", late):
+                return slides.montage("me", 1000.0, [str(k) for k in range(len(others))], before)
+        self.assertEqual(ask(4.5, [None, 4.2, None, 4.9]), (899.0, 930.0))
+        self.assertEqual(ask(3.3, [4.4, 3.5, 3.4, 4.2, None, 3.0]), (899.0, 930.0))     # three of five
+        self.assertIsNone(ask(3.3, [4.4, 4.5, 3.4, 4.2, None, 3.0]))           # two of five can be chance
+        self.assertIsNone(ask(4.0, [2.5, 6.0, 5.1, 2.9]))                      # another length everywhere: a last shot of the story
+        self.assertIsNone(ask(4.0, [2.5, 6.0, 4.3, 2.9]))
+        self.assertIsNone(ask(0.0, [0.0] * 4))                                 # no first picture was seen at all
+        self.assertIsNone(ask(4.3, [6.3, 5.7, 0.0, None, 4.1, 4.0, 4.1]))      # only the far ones say so
+        self.assertIsNone(ask(4.0, [4.0, None, None, None]))
+        self.assertEqual(ask(4.0, [4.0] * 4, black=0.0), (904.0, 930.0))       # after a cut it can be a still last shot
+        self.assertIsNone(ask(4.0, [4.0] * 4, black=0.0, before=904.5))        # the credits found so far start there anyway
+
+    def test_melting_pictures_are_not_taken_for_frozen_ones(self):
+        a = np.zeros((300, 36, 64), np.uint8)
+        a[:] = self.scene(1, 5)[0]
+        for runs, want in (([(60, 90, 120, 150, 180)], [(200, 290)]), ([], [(20, 100), (200, 290)])):
+            with mock.patch.multiple(slides, dissolve_rows=lambda x, near: runs, frozen_rows=lambda near, spread: [(20, 100), (200, 290)],
+                                     first_picture=lambda x, near, dark, p: p):
+                self.assertEqual(slides.rows_of(a)["frozen"], want)
+
+    def test_a_closing_picture_opens_at_once(self):
+        def ready(frames):
+            x = np.stack(frames).reshape(len(frames), -1).astype(np.float32)
+            x -= x.mean(1, keepdims=True)
+            return x / np.maximum(x.std(1), 1.0)[:, None]
+        p, q = self.scene(2, 21).astype(np.float32)
+        light, dark = np.zeros(40, bool), np.zeros(40, bool)
+        dark[12:20] = True
+        cut = ready([p] * 20 + [q] * 20)
+        slow = ready([p] * 12 + [p + (q - p) * j / 16 for j in range(1, 17)] + [q] * 12)
+        self.assertTrue(slides.opens_at_once(cut, light, 20))
+        self.assertFalse(slides.opens_at_once(slow, light, 20))
+        self.assertTrue(slides.opens_at_once(slow, dark, 20))                  # it comes out of black
+
+    def test_somebody_who_walks_in_the_dark_is_story(self):
+        def shot(noise, walks=True):
+            rnd, out = np.random.default_rng(8), []
+            for k in range(60):
+                f = np.full((36, 64), 8.0)
+                f[12:23, 5 + (k * 3 // 4 if walks else 0) % 50:9 + (k * 3 // 4 if walks else 0) % 50] = 0 if walks else 8
+                f = f + rnd.normal(0, noise, f.shape)
+                f[:4] = f[-4:] = 0
+                out.append(np.clip(f, 0, 255).astype(np.uint8))
+            return np.stack(out)
+        for gap in (0, 8):                                 # he can be as dark as the room: at most the last moment is taken for black
+            (first, _), = slides.rows_of(np.concatenate([self.scene(100), shot(1), np.zeros((gap, 36, 64), np.uint8), self.pictures(7, melt=9)]))["dissolve"]
+            self.assertGreaterEqual(first, 160 + gap - 18)
+        for seed in range(6):                              # pictures of two seconds: the first one opens close to the first soft change
+            pics, row = self.scene(8, 20 + seed).astype(np.float32), []
+            for k in range(7):
+                row += [pics[k]] * 13 + [pics[k] + (pics[k + 1] - pics[k]) * j / 8 for j in range(1, 8)]
+            found = slides.rows_of(np.concatenate([self.scene(100), shot(1), np.stack(row).astype(np.uint8)]))["dissolve"]
+            self.assertEqual(len(found), 1, seed)
+            self.assertGreaterEqual(found[0][0], 160 - 18, seed)
+        self.assertGreater(slides.black_frames(shot(1, walks=False)).mean(), 0.9)
+
+    def test_a_dark_figure_or_a_small_light_is_no_black(self):
+        for level, spot, size in ((18, 0, 12), (18, 0, 4), (2, 24, 5)):
+            f = np.full((36, 64), level, np.uint8)
+            self.assertTrue(slides.black_frames(f[None]).all())
+            f[10:10 + size, 20:20 + size] = spot
+            self.assertFalse(slides.black_frames(f[None]).any(), (level, spot))
+        noise = np.clip(np.random.default_rng(6).normal(16, 3, (40, 36, 64)), 0, 255).astype(np.uint8)
+        self.assertGreater(slides.black_frames(noise).mean(), 0.9)
+        self.assertEqual(slides.quick_cuts(noise), [])
+        noise[:, :4] = noise[:, -4:] = 0                   # black bars around it
+        self.assertGreater(slides.black_frames(noise).mean(), 0.9)
+        raised = np.full((5, 36, 64), 7, np.uint8)
+        raised[:, -2:] = 0                                 # one bar, below the picture only
+        self.assertTrue(slides.black_frames(raised).all())
+
+
+class ExtraSteps(unittest.TestCase):
+    """Steps that only improve an answer must not cost the answer, and need proof of their own."""
+    GOT = {"start": 950.0, "end": 1000.0, "method": "picture", "plex_style": 950.0}
+
+    def refined(self, **broken):
+        errors, calls = [], []
+
+        def fail(*a):
+            calls.append(a)
+            raise RuntimeError("reading failed")
+        parts = {"late_rows": lambda p: {}, "montage": lambda *a: None, "behind_the_scenes": lambda *a: None}
+        with mock.patch.multiple(credits, titled_credits=lambda *a: self.GOT, **{**parts, **{name: fail for name in broken}}):
+            got = credits.refined_credits("x.mkv", 1000.0, [], films=["a", "b"], report=errors.append)
+        return got, len(errors), len(calls)
+
+    def test_a_reading_that_fails_keeps_the_credits(self):
+        for name in ("late_rows", "montage", "behind_the_scenes"):
+            self.assertEqual(self.refined(**{name: True}), (self.GOT, 1, 1), name)       # said once, and not tried again
+
+    def test_nothing_to_read(self):
+        empty = np.zeros((0, 36, 64), np.uint8)
+        self.assertEqual((slides.quick_cuts(empty), refine.events(empty.astype(np.int16))), ([], ([], [])))
+        self.assertEqual(slides.quick_cuts(np.zeros((400, 36, 64), np.uint8)), [])       # black does not change
+
+    def test_music_of_the_opening_under_an_earlier_scene(self):
+        n, at = int(300 / intro.STEP), [int(s / intro.STEP) for s in (50, 69, 76, 142)]
+        whole, split = [(at[0], at[3])], [(at[0], at[1]), (at[2], at[3])]
+        near = [("n%d" % k, whole if k < 2 else split) for k in range(7)]
+
+        def start(begin, sharing, alone=()):
+            """begin: the second from which the first `sharing` neighbours show the same picture."""
+            def equal(path, pairs, lo, length, fps=shared.FPS, soft=False):
+                at = lo + np.arange(int(length * fps)) / fps
+                return [(at >= begin) & (int(f[1:]) < sharing) for f, _ in pairs]
+            errors = []
+            with mock.patch.multiple(skipmark, exact_runs=lambda a, b: b, opening_pairs=lambda *a, **k: [(f, 0.0) for f, _ in near],
+                                     same_opening=lambda *a: list(alone), equal_frames=equal if sharing is not None else mock.Mock(side_effect=RuntimeError("busy"))):
+                return round(skipmark.shared_sound("x.mkv", np.zeros(n), near, errors.append)[0]), len(errors)
+        self.assertEqual(start(50, 2), (50, 0))
+        self.assertEqual(start(70, 7), (76, 0))                   # the same only from the middle of the added part on
+        self.assertEqual(start(0, 0), (76, 0))
+        self.assertEqual(start(50, 1), (50, 0))                   # a version that only two episodes have
+        near.reverse()                                            # and that neighbour is not among the closest
+        self.assertEqual(start(50, 1), (50, 0))
+        near.reverse()
+        self.assertEqual(start(50, None), (76, 1))                # the picture cannot be read now
+
+    def test_a_first_shot_cut_on_the_music_has_no_lettering(self):
+        order = np.arange(credits.MAP_H * credits.MAP_W).reshape(credits.MAP_H, credits.MAP_W)
+        text, none = order < credits.CARD + 5, order < 0
+        elsewhere = [(order >= 100 * k) & (order < 100 * k + credits.CARD + 5) for k in range(7)]
+        for maps, logo, want in (([text] * 7, none, True), ([none] * 7, none, False), ([text] * 7, text, False), (elsewhere, none, False)):
+            with mock.patch.multiple(skipmark, text_map=lambda f: f, logo_mask=lambda p, d: logo), \
+                    mock.patch.object(skipmark.media, "frames", lambda *a, **k: iter(maps)):
+                self.assertEqual(skipmark.lettering("x.mkv", 96.0, 100.0, 3000.0), want)
+
+    def test_a_first_scene_that_comes_up_slowly(self):
+        def frames(path, start, length, fps, w, h, **k):          # half of the picture gets brighter from second 100 on
+            for i in range(int(round(length * fps))):
+                f = np.full((h, w), 3, np.uint8)
+                f[:, w // 2:] += int(max(0.0, start + i / fps - 100) * 20)
+                yield f
+        with mock.patch.object(refine.media, "frames", frames):
+            self.assertAlmostEqual(refine.fade_in("x.mkv", 101.2), 100.1, delta=0.15)
+            self.assertEqual(refine.fade_in("x.mkv", 99.0), 99.0)
+
+    def test_half_an_answer_makes_no_edl(self):
+        for failed, want in ((["credits"], (1, 0)), (None, (0, 1))):
+            r = {"file": "x.mkv", "intro": {"start": 1.0, "end": 60.0, "confidence": "high", "method": "m"}, "credits": None, "notes": ["busy"]}
+            if failed:
+                r["failed"] = failed
+            with mock.patch.object(skipmark, "analyze", return_value=r), mock.patch.object(skipmark, "write_edl") as write, \
+                    mock.patch.object(skipmark.sys, "argv", ["skipmark.py", "x.mkv", "--edl"]), \
+                    mock.patch.object(skipmark.sys, "stdout", mock.Mock()), mock.patch.object(skipmark.sys, "stderr", mock.Mock()):
+                self.assertEqual((skipmark.main(), write.call_count), want)
+
+    def test_flicker_needs_more_than_one_weak_reading(self):
+        def flickers(cells):
+            maps = iter([np.arange(credits.MAP_H * credits.MAP_W).reshape(credits.MAP_H, credits.MAP_W) < c for c in cells])
+            film = np.random.default_rng(2).integers(0, 255, (len(cells), 8, 8, 3)).astype(np.uint8)
+            with mock.patch.object(credits, "text_map", lambda f: next(maps)), mock.patch.object(credits.media, "frames", lambda *a, **k: iter(film)):
+                return credits.flickers("x.mkv", 100.0, 120.0, np.zeros((credits.MAP_H, credits.MAP_W), bool))
+        self.assertTrue(flickers([40, 2, 50, 0] * 10))             # lights
+        self.assertFalse(flickers([40, 41, 39, 40] * 10))          # names
+        self.assertFalse(flickers([5] * 20 + [30, 6] + [5] * 18))  # faint names, clear once
 
 
 class Logo(unittest.TestCase):
