@@ -6,6 +6,7 @@ Single videos and films: end credits only, from the picture.
 CLI:  python skipmark.py <video or folder> [--json] [--edl] [--force] [--refine]
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -19,20 +20,29 @@ import numpy as np
 import media
 import plex_credits
 from credits import CARD, H, W, find_credits, logo_mask, refined_credits, text_map
-from intro import CACHE, LAG, STEP, NoSound, compare, consensus, exact_runs, fingerprint
+from intro import CACHE, LAG, STEP, NoChromaprint, NoSound, compare, consensus, exact_runs, fingerprint
 from media import duration_of
 from refine import dark_scene, fade_in, opening_edge, same_moment, shared_card
 from shared import FPS as PICS, black_until, equal_frames, opening_last, opening_pairs, opening_start, own_picture, same_opening
 from titles import find_title
 
-VERSION = 44                   # part of the cache key: raise it when results can change
+VERSION = 45                   # part of the cache key: raise it when results can change
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg"}
-EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,3})|(?<!\d)(\d{1,2})x(\d{2,3})(?!\d)")
+EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})(?!\d)|(?<!\d)(\d{1,2})x(\d{2,4})(?!\d)")
 # "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
-EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|الحلقة|حلقة)[ ._-]*(\d{1,3})(?!\d)", re.IGNORECASE)
+# Resolutions (1080p/720p/1080i) and separated years (WALL-E.2008, Episode.2023) are excluded.
+EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|الحلقة|حلقة)([ ._-]*)(\d{1,4})(?!\d|[pi](?:[^a-zA-Z]|$))", re.IGNORECASE)
 SEASON_DIR = re.compile(r"(?:season|s|الموسم|موسم)[ ._-]*(\d{1,2})$", re.IGNORECASE)
 NEIGHBOURS = 7
 LOCK = threading.Lock()       # one heavy analysis at a time
+
+
+def _episode_only(name):
+    for m in EPISODE_ONLY.finditer(name):
+        if m[1] and 1900 <= int(m[2]) <= 2099:
+            continue
+        return m
+    return None
 
 
 def episode_key(path):
@@ -41,17 +51,17 @@ def episode_key(path):
     m = EPISODE.search(name)
     if m:
         return (int(m[1]), int(m[2])) if m[1] else (int(m[3]), int(m[4]))
-    m = EPISODE_ONLY.search(name)
+    m = _episode_only(name)
     if not m:
         return None
     season = SEASON_DIR.search(os.path.basename(os.path.dirname(path)))
-    return (int(season[1]) if season else 0, int(m[1]))
+    return (int(season[1]) if season else 0, int(m[2]))
 
 
 def show_title(path):
     """The part of the file name before the episode number, for comparing two files."""
     name = os.path.splitext(os.path.basename(path))[0]
-    m = EPISODE.search(name) or EPISODE_ONLY.search(name)
+    m = EPISODE.search(name) or _episode_only(name)
     return re.sub(r"[\W_]+", " ", name[:m.start()] if m else name).strip().lower()
 
 
@@ -249,11 +259,14 @@ def find_intro(path, dur, a, others, report=None):
             return None
     if t1 - t0 < 12:
         return None
+    black_end = "black" in w1
     read = shared_card(path, t1, pairs)
     if read is not None:
-        t1, why = opening_edge(path, read, "end", dur, exact=True)      # to the exact picture
-        t1, w1 = (t1 if abs(t1 - read) <= 0.5 else read), w1 + "+card"
-    if "black" in w1:
+        t2, why = opening_edge(path, read, "end", dur, exact=True)      # to the exact picture
+        snapped = abs(t2 - read) <= 0.5
+        t1, w1 = (t2 if snapped else read), w1 + "+card"
+        black_end = black_end or (why == "black" if snapped else True)
+    if black_end:
         t1 = fade_in(path, t1)
     return {"start": round(float(t0), 3), "end": round(float(t1), 3), "confidence": "high" if share >= 0.6 else "medium",
             "method": f"audio {support}/{len(others)}+{w0}/{w1}"}
@@ -264,14 +277,14 @@ def find_opening(path, dur, a, heads, films, report):
     return (find_intro(path, dur, a, heads, report) if a is not None else None) or find_title(path, films, report)
 
 
-def cache_file(path, near, refine=False, part=""):
+def cache_file(path, near, refine=False, part="", audio=True):
     def stamp(f):                         # a neighbour that was replaced or finished downloading asks for a new answer
         try:
             st = os.stat(f)
             return f"{f}|{st.st_size}|{st.st_mtime_ns}"
         except OSError:
             return f
-    key = "|".join([f"{VERSION}{'r' if refine else ''}{part}"] + [stamp(f) for f in [os.path.abspath(path)] + near])
+    key = "|".join([f"{VERSION}{'r' if refine else ''}{'' if audio else 'n'}{part}"] + [stamp(f) for f in [os.path.abspath(path)] + near])
     return os.path.join(CACHE, "result-" + hashlib.sha1(key.encode()).hexdigest() + ".json")
 
 
@@ -290,43 +303,52 @@ def remembered(names):
     return None
 
 
-def analyze(path, force=False, credits=True, refine=False, intros=True):
+def analyze(path, force=False, credits=True, refine=False, intros=True, audio=True):
     """refine: move the credits start to the first card instead of keeping the Plex-style answer."""
     path = os.path.abspath(path)
     ends = refine and credits                 # the closing music is wanted
     trouble = []
 
-    def places():
+    def slots(near_list, with_audio):
+        full, first, last = (cache_file(path, near_list, refine, part, with_audio) for part in ("", "i", "c"))
+        store = full if intros and credits else first if intros else last
+        return full, store, (first, last) if store == full else (full,) if force else ()
+
+    def places(with_audio=audio):
         """(neighbours to compare with, name of the full answer, name of this one, names of older answers it replaces)"""
         wanted = intros or ends
         near = neighbours(path, trouble if wanted else None)
-        full, first, last = (cache_file(path, near, refine, part) for part in ("", "i", "c"))
-        store = full if intros and credits else first if intros else last
-        return near if wanted else [], full, store, (first, last) if store == full else (full,) if force else ()
+        full, store, older = slots(near, with_audio)
+        return near if wanted else [], full, store, older, near
 
-    near, full, store, _ = places()
+    near, full, store, _, _ = places()
     answer = None if force else remembered((full, store))
     if answer:
         return answer
     with LOCK:
         trouble.clear()
-        near, full, store, older = places()   # the wait can be long: a file may have changed, or was asked for twice
+        near, full, store, older, all_near = places()   # the wait can be long: a file may have changed, or was asked for twice
+        _, no_audio_store, no_audio_older = slots(all_near, False) if audio else (full, store, older)
         answer = None if force else remembered((full, store))
         if answer:
             return answer
         dur = duration_of(path)
-        notes, sure = list(trouble), not trouble
+        notes, sure, has_audio = list(trouble), not trouble, audio
         compared = tuple(part for part, wanted in (("intro", intros), ("credits", ends)) if wanted)     # these need the neighbours
         shaky = set(compared if trouble else ())       # parts of the answer that a passing fault may have cost
+        note_lock = threading.Lock()
 
         def report(exc, label="", part=None):
-            nonlocal sure
+            nonlocal sure, has_audio
             note = label + str(exc)[:160]
-            if not isinstance(exc, NoSound) and not lasting(exc):
-                sure = False
-                shaky.update([part] if isinstance(part, str) else part or ())
-            if note not in notes:
-                notes.append(note)
+            with note_lock:
+                if isinstance(exc, NoChromaprint):
+                    has_audio = False
+                elif not isinstance(exc, NoSound) and not lasting(exc):
+                    sure = False
+                    shaky.update([part] if isinstance(part, str) else part or ())
+                if note not in notes:
+                    notes.append(note)
 
         def attempt(label, work, part=None):
             """work(), or None and a note. One broken file or track must not stop the rest."""
@@ -343,18 +365,18 @@ def analyze(path, force=False, credits=True, refine=False, intros=True):
             if d is None:
                 continue
             films.append(f)
-            a = attempt(label, lambda: head(f, d), "intro") if intros else None
+            a = attempt(label, lambda: head(f, d), "intro") if intros and has_audio else None
             if a is not None:
                 heads.append((f, a))
-            b = attempt(label, lambda: tail(f, d), "credits") if ends else None
+            b = attempt(label, lambda: tail(f, d), "credits") if ends and has_audio else None
             if b is not None:
                 tails.append((f, *b))
         intro, runs, me, opening, found, broken = None, [], None, None, None, None
         with ThreadPoolExecutor(1) as side:                # the opening is worked out while the credits are
             if near and intros:
-                sound = attempt("", lambda: head(path, dur), "intro")
+                sound = attempt("", lambda: head(path, dur), "intro") if has_audio else None
                 opening = side.submit(find_opening, path, dur, sound, heads, films, lambda exc: report(exc, part="intro"))
-            if near and ends:
+            if near and ends and has_audio:
                 me = attempt("", lambda: tail(path, dur), "credits")
                 if me is not None:
                     off, a = me
@@ -380,7 +402,9 @@ def analyze(path, force=False, credits=True, refine=False, intros=True):
         failed = [part for part, got in (("intro", intro), ("credits", found)) if got is None and part in shaky]
         if failed:                            # not the same as "there is none": worth another try. A damaged file keeps what was found
             result["failed"] = failed
-        if sure and places()[2] == store:     # not when a file was replaced in the meantime
+        if has_audio != audio:
+            store, older = no_audio_store, no_audio_older
+        if sure and places(has_audio)[2] == store:     # not when a file was replaced in the meantime
             tmp = f"{store}.{os.getpid()}.tmp"
             try:
                 os.makedirs(CACHE, exist_ok=True)
@@ -391,6 +415,8 @@ def analyze(path, force=False, credits=True, refine=False, intros=True):
                     if os.path.exists(old):
                         os.remove(old)
             except OSError as exc:            # full disk or locked folder: the answer is still good
+                with contextlib.suppress(OSError):
+                    os.remove(tmp)
                 notes.append(f"result not remembered: {exc}"[:160])
         return result
 

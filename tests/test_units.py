@@ -46,6 +46,13 @@ class Names(unittest.TestCase):
     def test_numbers(self):
         for path, want in {"/x/Show.S02E07.mkv": (2, 7), "/x/Show 3x04.mkv": (3, 4), "/x/Season 01/Ep09.mkv": (1, 9),
                            "/x/Season 02/ALIKHTIYAR E28-Rip[1080p].mkv": (2, 28), "/x/الموسم 3/الحلقة 5.mkv": (3, 5),
+                           "/x/One.Piece.S01E1050.mkv": (1, 1050), "/x/One.Piece.S01E1051.mkv": (1, 1051),
+                           "/x/One.Piece.E1050.mkv": (0, 1050), "/x/One.Piece.Ep.1050.mkv": (0, 1050),
+                           "/x/Show E 12.mkv": (0, 12), "/x/Show 1x1050.mkv": (1, 1050),
+                           "/x/Show.E05Part1.mkv": (0, 5),
+                           "/x/WALL-E.2008.1080p.mkv": None, "/x/WALL-E (2008).mkv": None,
+                           "/x/Show Final Episode 1080p.mkv": None, "/x/Show.Special.Episode.2023.mkv": None,
+                           "/x/Show.Special.Episode.2023.Ep05.mkv": (0, 5),
                            "/x/Some Movie (2020) 1080p.mkv": None, "/x/The One2 Film.mkv": None}.items():
             self.assertEqual(skipmark.episode_key(path), want, path)
 
@@ -507,6 +514,23 @@ class BrokenReading(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "damaged"):
             self.read((0, 2, 1), (0, 3, 1))
 
+    def test_key_frames_skips_na_pts_and_falls_back_to_vsync(self):
+        import media
+        calls = []
+
+        def run(cmd, **k):
+            calls.append(cmd)
+            if "-fps_mode" in cmd:
+                return mock.Mock(returncode=1, stdout=b"", stderr=b"Unrecognized option 'fps_mode'")
+            raw = b"".join(bytes([v]) * 8 for v in (10, 20, 30))
+            err = b"pts_time:1.0\npts_time:NOPTS\npts_time:5.5\n"
+            return mock.Mock(returncode=0, stdout=raw, stderr=err)
+        with mock.patch.object(media.subprocess, "run", run):
+            at, pics = media.key_frames("x.mkv", 10, 4, 2)
+        self.assertEqual(list(at), [1.0, 5.5])
+        self.assertEqual([int(p[0, 0]) for p in pics], [10, 30])
+        self.assertIn("-vsync", calls[-1])
+
 
 class MusicAndCards(unittest.TestCase):
     STORY, TEXT, BLACK, CUT = (0, 0.9, 0.0), (credits.CARD + 10, 0.3, 0.0), (0, 0.02, 0.0), (0, 0.9, 40.0)
@@ -823,9 +847,10 @@ class LastSeconds(unittest.TestCase):
             f = os.path.join(d, "folders.txt")
             with mock.patch.object(server, "FOLDERS", f):
                 self.assertEqual(server.folders(), [])
-                with open(f, "w", encoding="utf-8") as h:
-                    h.write("# note\n/media = H:/series\nbroken line\n")
-                self.assertEqual(server.local_path("/media/a.mkv", server.folders()), "H:/series/a.mkv")
+                for enc in ("utf-8", "utf-16"):
+                    with open(f, "w", encoding=enc) as h:
+                        h.write("# note\n/media = H:/series\nbroken line\n")
+                    self.assertEqual(server.local_path("/media/a.mkv", server.folders()), "H:/series/a.mkv", enc)
 
 
 class PlexStyle(unittest.TestCase):
@@ -842,6 +867,12 @@ class PlexStyle(unittest.TestCase):
 
     def test_cpu_can_be_forced(self):
         with mock.patch.dict(os.environ, {"SKIPMARK_DEVICE": "cpu"}):
+            self.assertIsNone(plex_credits._on_gpu())
+
+    def test_broken_opencl_device_falls_back_to_cpu(self):
+        with mock.patch.dict(os.environ, {"SKIPMARK_DEVICE": ""}), \
+                mock.patch.object(plex_credits.cv2.ocl, "haveOpenCL", return_value=True), \
+                mock.patch.object(plex_credits.cv2.ocl.Device, "getDefault", side_effect=plex_credits.cv2.error("no device")):
             self.assertIsNone(plex_credits._on_gpu())
 
     def test_processor_takes_over_when_the_card_stops(self):
@@ -1075,7 +1106,8 @@ class SharedPicture(unittest.TestCase):
         pairs = [("a.mkv", 0.0), ("b.mkv", 0.0), ("c.mkv", 0.0)]
         with mock.patch.object(media, "frames", video), \
              mock.patch.multiple(skipmark, exact_runs=mock.Mock(return_value=[]), opening_pairs=mock.Mock(return_value=pairs),
-                                 consensus=mock.Mock(return_value=(begin - intro.LAG, 100 - intro.LAG, 3))):
+                                 consensus=mock.Mock(return_value=(begin - intro.LAG, 100 - intro.LAG, 3)),
+                                 lettering=mock.Mock(return_value=False)):
             return skipmark.find_intro("x.mkv", 2600.0, [], [(f, None) for f, _ in pairs])
 
     def test_whole_way_a_date_only_this_episode_has_stays(self):
@@ -1260,15 +1292,128 @@ class Memory(unittest.TestCase):
                 f.write("the download is complete now")
             self.assertNotEqual(before, skipmark.cache_file(me, [other]))
 
+    def test_no_chromaprint_keeps_credits_and_separates_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            video = os.path.join(d, "Show.S01E01.mkv")
+            open(video, "w").close()
+            calls = []
+
+            def listen(*a):
+                calls.append(a)
+                return mock.Mock(returncode=1, stdout=b"", stderr=b"Requested output format 'chromaprint' is not a suitable output format")
+            with mock.patch.object(intro, "CACHE", os.path.join(d, "cache")), mock.patch.object(intro, "_listen", listen), \
+                    mock.patch.object(intro.time, "sleep") as slept:
+                with self.assertRaises(intro.NoChromaprint):
+                    intro.fingerprint(video, 60)
+                self.assertEqual((len(calls), slept.call_count), (1, 0))
+            head_calls = []
+
+            def bad_head(p, dur):
+                head_calls.append(p)
+                raise intro.NoChromaprint("this ffmpeg was built without chromaprint")
+            with mock.patch.multiple(skipmark, CACHE=os.path.join(d, "cache"), duration_of=lambda p: 2600.0,
+                                     neighbours=lambda p, trouble=None: ["a.mkv", "b.mkv", "c.mkv"], head=bad_head,
+                                     find_title=lambda *a: None, find_credits=lambda p, dur: {"start": 2500.0, "end": 2600.0}):
+                got = skipmark.analyze(video)
+            self.assertEqual((got["intro"], got["credits"]["start"], got.get("failed"), len(head_calls)), (None, 2500.0, None, 1))
+            self.assertNotEqual(skipmark.cache_file(video, [], audio=True), skipmark.cache_file(video, [], audio=False))
+            # If the file is replaced mid-analysis when NoChromaprint fires, the stale result must NOT be cached.
+            cache2 = os.path.join(d, "cache2")
+
+            def replace_on_credits(p, dur):
+                with open(p, "w") as h:
+                    h.write("replaced")
+                return {"start": 2500.0, "end": 2600.0}
+            with mock.patch.multiple(skipmark, CACHE=cache2, duration_of=lambda p: 2600.0,
+                                     neighbours=lambda p, trouble=None: ["a.mkv", "b.mkv"], head=bad_head,
+                                     find_title=lambda *a: None, find_credits=replace_on_credits):
+                skipmark.analyze(video)
+            self.assertFalse(os.path.isdir(cache2))
+
+    def test_server_no_chromaprint_keeps_intros_and_disables_audio(self):
+        with tempfile.TemporaryDirectory() as d:
+            video = os.path.join(d, "x.mkv")
+            open(video, "w").close()
+            for req, want_args in (({"path": video, "intros": True, "credits": True}, (True, True, False)),
+                                   ({"path": video, "intros": True, "credits": False}, (True, False, False))):
+                body = server.json.dumps(req).encode()
+                h, sent, seen = server.Handler.__new__(server.Handler), [], []
+                h.path, h.headers, h.rfile = "/analyze", {"Content-Length": str(len(body))}, mock.Mock(read=lambda n: body)
+                h.allowed, h.reply = lambda *a: True, lambda c, b, *a: sent.append(c)
+
+                def fake_analyze(path, force, refine=False, intros=True, credits=True, audio=True):
+                    seen.append((intros, credits, audio))
+                    return {"intro": None, "credits": {"start": 2500.0, "end": 2600.0} if credits else None, "notes": []}
+                with mock.patch.object(server, "analyze", fake_analyze), mock.patch.object(server, "folders", lambda: []), \
+                        mock.patch.object(server.sys, "stderr", mock.Mock()), \
+                        mock.patch.multiple(server.Handler, problem="no chromaprint", last=None, done=0, refused={}):
+                    h.do_POST()
+                self.assertEqual(sent, [200])
+                self.assertEqual(seen, [want_args])
+
 
 class EngineControl(unittest.TestCase):
     def test_another_program_on_the_port_is_not_an_engine(self):
         for body in ('{"status": "up"}', "[1]", "<html>"):
             answer = mock.MagicMock()
             answer.__enter__.return_value.read.return_value = body.encode()
-            with mock.patch.object(server.urllib.request, "urlopen", return_value=answer):
+            with mock.patch.object(server, "_open", return_value=answer):
                 self.assertIsNone(server.running(1), body)
+        with mock.patch.object(server, "_open", side_effect=server.http.client.BadStatusLine("SSH-2.0")):
+            self.assertIsNone(server.running(1))
         self.assertEqual(set(server.PROBLEMS), set(server.PROBLEMS_AR))
+
+    def test_stop_refuses_docker_host_and_allows_localhost(self):
+        for host, want in (("host.docker.internal:8765", 403), ("127.0.0.1:8765", 200)):
+            h, sent = server.Handler.__new__(server.Handler), []
+            h.path, h.headers = "/stop", {"Host": host}
+            h.reply = lambda c, b, *a: sent.append(c)
+            with mock.patch.object(server.threading, "Timer") as timer:
+                h.do_POST()
+            self.assertEqual(sent, [want], host)
+            self.assertEqual(timer.call_count, 1 if want == 200 else 0)
+
+    def test_loopback_opener_has_no_proxy_handler(self):
+        self.assertFalse(any(isinstance(h, server.urllib.request.ProxyHandler) for h in server._LOCAL.handlers))
+
+    def test_log_rotates_past_limit(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "engine.log")
+            with mock.patch.object(server, "LOG_LIMIT", 16):
+                log = server._Log(p)
+                try:
+                    log.write("a" * 20)
+                    log.write("b" * 5)
+                    log.flush()
+                finally:
+                    log.f.close()
+            with open(p, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "b" * 5)
+            # truncate=False must never rotate/wipe a log file already above LOG_LIMIT
+            with open(p, "w", encoding="utf-8") as f:
+                f.write("x" * 24)
+            with mock.patch.object(server, "LOG_LIMIT", 16):
+                log = server._Log(p, truncate=False)
+                try:
+                    log.write("y")
+                    log.write("z")
+                    log.flush()
+                finally:
+                    log.f.close()
+            with open(p, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "x" * 24 + "yz")
+            # A failed rotation open must leave the old stream open and usable
+            with mock.patch.object(server, "LOG_LIMIT", 4):
+                log = server._Log(p)
+                try:
+                    log.write("123456")
+                    with mock.patch("builtins.open", side_effect=OSError("locked")):
+                        log.write("789")
+                    log.flush()
+                finally:
+                    log.f.close()
+            with open(p, encoding="utf-8") as f:
+                self.assertEqual(f.read(), "123456789")
 
     def test_clock(self):
         self.assertEqual([server.clock(x) for x in (5, 61.9, 3725)], ["0:05", "1:01", "1:02:05"])
@@ -1592,6 +1737,38 @@ class ExtraSteps(unittest.TestCase):
     def test_a_reading_that_fails_keeps_the_credits(self):
         for name in ("late_rows", "montage", "behind_the_scenes"):
             self.assertEqual(self.refined(**{name: True}), (self.GOT, 1, 1), name)       # said once, and not tried again
+
+    def test_broken_neighbour_in_closing_picture_keeps_credits(self):
+        class T:
+            data = dict.fromkeys(range(980, 1000))
+
+            def __init__(self, *a):
+                pass
+
+            def fetch(self, lo, hi):
+                pass
+
+            def at(self, t):
+                return (credits.CARD + 10, 0.2, 0.0) if t >= 930 else (0, 0.9, 0.0)
+        errors = []
+        with mock.patch.multiple(credits, detect=lambda p, d: {"segments": [(930.0, 1000.0)]}, logo_mask=mock.Mock(), Tape=T,
+                                 snap=lambda p, t, k, d: (t, "audio"), walk_back=lambda p, t: t,
+                                 closing_picture=mock.Mock(side_effect=RuntimeError("neighbour unreadable"))):
+            got = credits.titled_credits("x.mkv", 1000.0, [], me=(800, None), near=[("a", 800, None), ("b", 800, None)], report=errors.append)
+        self.assertEqual((got["start"], got["end"], len(errors)), (930.0, 1000.0, 1))
+
+    def test_shared_card_ending_on_black_runs_fade_in(self):
+        others = [("n%d.mkv" % k, None) for k in range(3)]
+        fade = mock.Mock(return_value=104.2)
+        with mock.patch.multiple(skipmark, shared_sound=lambda *a: (60.0 - skipmark.LAG, 100.0 - skipmark.LAG, 3),
+                                 opening_pairs=lambda *a, **k: [("n0.mkv", 0.0), ("n1.mkv", 0.0)],
+                                 same_opening=lambda *a: ["n0.mkv", "n1.mkv"], opening_start=lambda *a: None,
+                                 opening_last=lambda *a: None, shared_card=lambda *a: 105.0,
+                                 opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "black" if exact else "cut"),
+                                 fade_in=fade):
+            got = skipmark.find_intro("x.mkv", 2600.0, [], others)
+        self.assertEqual(got["end"], 104.2)
+        fade.assert_called_once_with("x.mkv", 105.0)
 
     def test_nothing_to_read(self):
         empty = np.zeros((0, 36, 64), np.uint8)

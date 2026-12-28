@@ -13,6 +13,15 @@ import sys
 import tempfile
 import threading
 
+if "OPENCV_OCL4DNN_CONFIG_PATH" not in os.environ:
+    _ocl = os.path.join(os.environ.get("SKIPMARK_CACHE") or os.path.join(
+        os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache"), "skipmark", "cache"), "ocl")
+    try:
+        os.makedirs(_ocl, exist_ok=True)
+        os.environ["OPENCV_OCL4DNN_CONFIG_PATH"] = _ocl
+    except OSError:
+        pass
+
 import cv2
 import numpy as np
 
@@ -22,6 +31,8 @@ from media import FFMPEG, QUIET, duration_of
 LAYER = "feature_fusion/Conv_7/Sigmoid"
 NET, DEVICE = None, None
 ONE = threading.RLock()            # the model answers one caller at a time; two at once crash the program
+_TEMP = set()                      # active temp folders, removed on forced exit
+_TEMP_LOCK = threading.Lock()
 
 
 def _cells(n, img):
@@ -33,13 +44,13 @@ def _on_gpu():
     """The text model on the graphics card (OpenCL) and the card's name, or None when it is missing or answers differently."""
     if os.environ.get("SKIPMARK_DEVICE", "").lower() == "cpu" or not cv2.ocl.haveOpenCL():
         return None
-    card = cv2.ocl.Device.getDefault()
-    if card.type() != cv2.ocl.Device_TYPE_GPU:
-        return None
     sample = np.full((320, 320, 3), 20, np.uint8)
     for k in range(5):
         cv2.putText(sample, "SAMPLE NAME", (40, 60 + 50 * k), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
     try:
+        card = cv2.ocl.Device.getDefault()
+        if card.type() != cv2.ocl.Device_TYPE_GPU:
+            return None
         n = cv2.dnn.readNet(MODEL)
         n.setPreferableBackend(cv2.dnn.DNN_BACKEND_OPENCV)
         n.setPreferableTarget(cv2.dnn.DNN_TARGET_OPENCL)
@@ -100,10 +111,13 @@ def extract(path, start, tmp):
     for hw in (["-hwaccel", "cuda"], []):
         for f in glob.glob(os.path.join(tmp, "*.jpg")):
             os.remove(f)
-        r = subprocess.run([FFMPEG, "-nostdin", "-v", "error", *hw, "-skip_frame", "noref", "-ss", str(start), "-i", path,
-                        "-map", "0:v:0", "-vf", "fps=0.5,scale=w=320:h=320:force_original_aspect_ratio=increase",
-                        "-f", "image2", os.path.join(tmp, "thumb-%05d.jpg")],
-                       capture_output=True, timeout=900, **QUIET)
+        try:
+            r = subprocess.run([FFMPEG, "-nostdin", "-v", "error", *hw, "-skip_frame", "noref", "-ss", str(start), "-i", path,
+                            "-map", "0:v:0", "-vf", "fps=0.5,scale=w=320:h=320:force_original_aspect_ratio=increase",
+                            "-f", "image2", os.path.join(tmp, "thumb-%05d.jpg")],
+                           capture_output=True, timeout=900, **QUIET)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("reading the video took too long") from None
         files = sorted(glob.glob(os.path.join(tmp, "*.jpg")))
         if files and not r.returncode:
             return files
@@ -224,6 +238,8 @@ def detect(path, dur=None):
     dur = dur or duration_of(path)
     dur_ms = round(dur * 1000)
     tmp = tempfile.mkdtemp(prefix="credits-", dir=os.environ.get("TMPDIR"))
+    with _TEMP_LOCK:
+        _TEMP.add(tmp)
     try:
         for fraction in (0.9, 0.85, 0.8):
             off_ms = int(np.float32(dur_ms) * np.float32(fraction))  # float32 math, ms kept for the result
@@ -244,11 +260,22 @@ def detect(path, dur=None):
             return {"duration": dur, "window": fraction, "segments": out}
         return {"duration": dur, "window": 0.8, "segments": []}
     finally:
+        with _TEMP_LOCK:
+            _TEMP.discard(tmp)
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def cleanup():
+    with _TEMP_LOCK:
+        dirs = list(_TEMP)
+        _TEMP.clear()
+    for d in dirs:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def leave(code):
     """End the program at once. The graphics driver can hang while Python cleans up after itself."""
+    cleanup()
     for stream in (sys.stdout, sys.stderr):
         try:
             if stream:                        # the hidden engine has none

@@ -142,6 +142,12 @@ var
   Download: TDownloadWizardPage;
   Before: String;
 
+function MoveFileEx(lpExistingFileName: String; lpNewFileName: LongInt; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+
+function GetTickCount64: Int64;
+  external 'GetTickCount64@kernel32.dll stdcall';
+
 function EmbyData(Param: String): String;
 begin
   Result := ExpandConstant('{userappdata}\Emby-Server\programdata');
@@ -205,8 +211,15 @@ procedure MoveAway(Name: String);
 begin
   DeleteFile(Name + '.skipmark-old');
   if FileExists(Name) and not DeleteFile(Name) then
-    if not RenameFile(Name, Name + '.skipmark-old') then
+  begin
+    if RenameFile(Name, Name + '.skipmark-old') then
+    begin
+      if IsAdmin then
+        MoveFileEx(Name + '.skipmark-old', 0, 4); { MOVEFILE_DELAY_UNTIL_REBOOT }
+    end
+    else
       Log('still in use: ' + Name);
+  end;
 end;
 
 procedure StepAside;
@@ -253,18 +266,21 @@ begin
   Download := CreateDownloadPage(CustomMessage('ModelTitle'), CustomMessage('ModelText'), nil);
 end;
 
-function ModelReady: Boolean;
-var
-  Model: String;
+function ValidModel(Model: String): Boolean;
 begin
   Result := False;
-  Model := ExpandConstant('{app}\engine\east_public.pb');
   if FileExists(Model) then
     try
       Result := CompareText(GetSHA256OfFile(Model), '{#ModelSha}') = 0;
     except
       Result := False;
     end;
+end;
+
+function ModelReady: Boolean;
+begin
+  Result := ValidModel(ExpandConstant('{app}\engine\east_public.pb')) or
+    ValidModel(ExpandConstant('{tmp}\east_public.pb'));
 end;
 
 { Empty when the model is there, otherwise the message for the user. }
@@ -319,7 +335,8 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
-  Code: Integer;
+  Code, Wait: Integer;
+  OldApp, OldUnins, OldModel: String;
 begin
   Result := '';
   { files of the same name would be overwritten, so these two folders must be ours }
@@ -329,10 +346,28 @@ begin
     Result := CustomMessage('NotOurs');
     Exit;
   end;
+  { switching from a per-user copy to all-users: reuse its model if valid, then remove it after download succeeds }
+  OldApp := '';
+  OldUnins := '';
+  if IsAdminInstallMode and RegQueryStringValue(HKCU, '{#UninstallKey}', 'Inno Setup: App Path', OldApp) and
+    (CompareText(RemoveBackslashUnlessRoot(OldApp), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0) then
+  begin
+    RegQueryStringValue(HKCU, '{#UninstallKey}', 'UninstallString', OldUnins);
+    OldUnins := RemoveQuotes(OldUnins);
+    OldModel := AddBackslash(OldApp) + 'engine\east_public.pb';
+    if not ModelReady and ValidModel(OldModel) then
+      FileCopy(OldModel, ExpandConstant('{tmp}\east_public.pb'), False);
+  end
+  else
+    OldApp := '';
   { first the download, so a failed one leaves the running engine alone }
   Result := FetchModel;
   if Result <> '' then
     Exit;
+  { stop an earlier per-user copy as the original user (never elevated) before checking the port }
+  if (OldApp <> '') and FileExists(AddBackslash(OldApp) + 'python\python.exe') then
+    ExecAsOriginalUser(AddBackslash(OldApp) + 'python\python.exe', '"' + AddBackslash(OldApp) + 'engine\server.py" --stop', '',
+      SW_HIDE, ewWaitUntilTerminated, Code);
   { an older copy may be running from this folder }
   if FileExists(ExpandConstant('{app}\python\python.exe')) then
     Exec(ExpandConstant('{app}\python\python.exe'), ExpandConstant('"{app}\engine\server.py" --stop'), '',
@@ -344,6 +379,17 @@ begin
       Result := CustomMessage('OtherEngineStop');
       Exit;
     end;
+  { only remove the earlier per-user copy once all checks passed so a cancel leaves it intact }
+  if (OldApp <> '') and (OldUnins <> '') and FileExists(OldUnins) then
+  begin
+    ExecAsOriginalUser(OldUnins, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Wait := 0;
+    while FileExists(OldUnins) and (Wait < 30) do
+    begin
+      Sleep(500);
+      Wait := Wait + 1;
+    end;
+  end;
 end;
 
 function TasksBefore: String;
@@ -408,17 +454,21 @@ end;
 
 procedure CurPageChanged(CurPageID: Integer);
 var
-  Waited: Integer;
+  Deadline: Int64;
+  Answered: Boolean;
 begin
   if CurPageID <> wpFinished then
     Exit;
-  Waited := 0;
-  while ShouldStart and (Waited < 20) and not EngineAnswers do
+  Answered := not ShouldStart;
+  Deadline := GetTickCount64 + 30000;
+  while not Answered do
   begin
-    Sleep(1000);
-    Waited := Waited + 1;
+    Answered := EngineAnswers;
+    if Answered or (GetTickCount64 >= Deadline) then
+      Break;
+    Sleep(500);
   end;
-  if Waited >= 20 then
+  if not Answered then
     WizardForm.FinishedLabel.Caption := WizardForm.FinishedLabel.Caption + #13#10#13#10 + CustomMessage('NotAnswering') + #13#10 +
       ExpandConstant('{localappdata}\skipmark\engine.log');
   if WizardIsTaskSelected('emby') or WizardIsTaskSelected('jellyfin') then

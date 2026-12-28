@@ -77,6 +77,7 @@
 - النسخة الاحتياطية في `plugins\configurations\SkipMark\replaced-markers.tsv`.
 - إذا عندك إضافة ثانية تكتب علامات النهاية، طفّ كشفها التلقائي عشان ما يتعارضون.
 - زر Skip Intro يحتاج اشتراك Emby Premiere، وهذا [شرط من Emby نفسه](https://emby.media/support/articles/Intro-Skip.html). زر «الحلقة التالية» طلع لنا على خادم تجربة بدون اشتراك.
+- في تطبيقات Emby على Mac وiPad وiPhone (من App Store) أو عبر `app.emby.media`، يمنع Emby فتح إعدادات الإضافات غير الرسمية ويخفيها من القائمة (وقد تظهر رسالة «لضبط» فقط). افتح Emby مباشرة من المتصفح على عنوان الخادم المحلي مثل `http://<IP>:8096` لتعديل إعدادات SkipMark.
 
 </details>
 
@@ -223,7 +224,7 @@ dotnet build jellyfin -c Release -o out/jellyfin
 mkdir -p out/plugins && cp out/emby/SkipMark.Emby.dll out/jellyfin/SkipMark.Jellyfin.dll out/plugins/
 python -m unittest discover -s tests -p "test_units.py"
 python tests/make_demo.py demo          # the invented season used in the pictures
-python installer/build.py --version 0.5.1 --plugins out/plugins   # Windows only, both DLLs in out/plugins
+python installer/build.py --version 0.5.2 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 ```
 
 <div dir="rtl">

@@ -24,13 +24,27 @@ namespace SkipMark.Jellyfin;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
-    public string EngineUrl { get; set; } = "http://127.0.0.1:8765";
+    public const string DefaultUrl = "http://127.0.0.1:8765";
+
+    public string EngineUrl { get; set; } = DefaultUrl;
 
     public bool Intros { get; set; } = true;
 
     public bool Credits { get; set; } = true;
 
     public bool Movies { get; set; }
+
+    public string Url()
+    {
+        var url = (EngineUrl ?? "").Trim().TrimEnd('/');
+        return url.Length == 0 ? DefaultUrl : url;
+    }
+
+    public static bool ValidUrl(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+        && !string.IsNullOrEmpty(uri.Host)
+        && string.IsNullOrEmpty(uri.UserInfo);
 }
 
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -72,9 +86,15 @@ public class StatusController : ControllerBase
     [HttpGet("Status")]
     public async Task<ActionResult<EngineStatus>> Status(CancellationToken cancel)
     {
+        var url = Plugin.Instance?.Configuration.Url() ?? PluginConfiguration.DefaultUrl;
+        if (!PluginConfiguration.ValidUrl(url))
+        {
+            return new EngineStatus(false, false, null, null, null);
+        }
+
         try
         {
-            return await Http.GetFromJsonAsync<EngineStatus>(Plugin.Instance!.Configuration.EngineUrl.TrimEnd('/') + "/health", cancel)
+            return await Http.GetFromJsonAsync<EngineStatus>(url + "/health", cancel)
                 .ConfigureAwait(false) ?? new EngineStatus(false, false, null, null, null);
         }
         catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or UriFormatException
@@ -119,7 +139,7 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
         // StringContent (not PostAsJsonAsync) so the request carries a Content-Length instead of being chunked.
         using var body = new StringContent(
             JsonSerializer.Serialize(new { path = item.Path, intros = wantIntro, credits = o.Credits }), Encoding.UTF8, "application/json");
-        using var reply = await Send(o.EngineUrl.TrimEnd('/'), body, cancellationToken).ConfigureAwait(false);
+        using var reply = await Send(o.Url(), body, cancellationToken).ConfigureAwait(false);
         if (!reply.IsSuccessStatusCode)
         {
             // Throwing (not returning an empty list) keeps "engine failed" distinct from "nothing found".
@@ -163,6 +183,11 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
 
     private static async Task<HttpResponseMessage> Send(string url, HttpContent body, CancellationToken cancel)
     {
+        if (!PluginConfiguration.ValidUrl(url))
+        {
+            throw new HttpRequestException($"The SkipMark engine address is not valid: {url}");
+        }
+
         try
         {
             return await Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false);
