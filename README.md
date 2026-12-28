@@ -1,11 +1,11 @@
 <p align="center"><img src="docs/images/banner.png" alt="SkipMark: زر التخطي يطلع بوقته"></p>
 
-<p align="center"><a href="https://github.com/3bdALR7man-Ai/skipmark/releases/latest/download/SkipMark-Setup.exe"><img src="docs/images/download.png" width="300" alt="نزّل SkipMark لويندوز"></a></p>
+<p align="center"><a href="https://github.com/3bdALR7mann/skipmark/releases/latest/download/SkipMark-Setup.exe"><img src="docs/images/download.png" width="300" alt="نزّل SkipMark لويندوز"></a></p>
 
 <p align="center">
-<a href="https://github.com/3bdALR7man-Ai/skipmark/releases/latest"><img src="https://img.shields.io/github/v/release/3bdALR7man-Ai/skipmark?color=efb856&labelColor=1a1420" alt="release"></a>
-<a href="https://github.com/3bdALR7man-Ai/skipmark/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/3bdALR7man-Ai/skipmark/build.yml?branch=main&labelColor=1a1420" alt="build"></a>
-<a href="LICENSE"><img src="https://img.shields.io/github/license/3bdALR7man-Ai/skipmark?color=a45a3f&labelColor=1a1420" alt="license"></a>
+<a href="https://github.com/3bdALR7mann/skipmark/releases/latest"><img src="https://img.shields.io/github/v/release/3bdALR7mann/skipmark?color=efb856&labelColor=1a1420" alt="release"></a>
+<a href="https://github.com/3bdALR7mann/skipmark/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/3bdALR7mann/skipmark/build.yml?branch=main&labelColor=1a1420" alt="build"></a>
+<a href="LICENSE"><img src="https://img.shields.io/github/license/3bdALR7mann/skipmark?color=a45a3f&labelColor=1a1420" alt="license"></a>
 </p>
 
 <div dir="rtl">
@@ -24,7 +24,7 @@
 
 ![التثبيت بثلاث خطوات](docs/images/install.png)
 
-1. نزّل [ملف التثبيت](https://github.com/3bdALR7man-Ai/skipmark/releases/latest/download/SkipMark-Setup.exe) وشغّله. إذا طلعت لك شاشة SmartScreen، اضغط **More info** وبعدها **Run anyway**، لأن الملف غير موقّع. وقت التثبيت ينزّل نموذج كشف الكتابة (97 ميجا) مرة وحدة.
+1. نزّل [ملف التثبيت](https://github.com/3bdALR7mann/skipmark/releases/latest/download/SkipMark-Setup.exe) وشغّله. إذا طلعت لك شاشة SmartScreen، اضغط **More info** وبعدها **Run anyway**، لأن الملف غير موقّع. وقت التثبيت ينزّل نموذج كشف الكتابة (97 ميجا) مرة وحدة.
 2. اختر وين تنحط علامة النهاية، وأي إضافة تبي.
 3. أعد تشغيل Emby أو Jellyfin، وكمّل من القسم اللي يخصك تحت. في Emby لازم تشغّل **احفظ العلامات في Emby** من إعدادات الإضافة، لأنه مطفي بالبداية.
 
