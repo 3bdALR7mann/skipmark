@@ -2,7 +2,7 @@
 
 GET  /         -> small status page for people
 GET  /health   -> the same facts as JSON
-POST /analyze  {"path": "...", "force": false, "intros": true, "credits": true}  -> same JSON as skipmark.py --json
+POST /analyze  {"path": "...", "force": false, "intros": true, "credits": true, "skip_card": false}  -> same JSON as skipmark.py --json
 POST /stop     -> the engine ends itself
 
 Listens on 127.0.0.1 only. Docker Desktop containers reach it as host.docker.internal.
@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import media
 import plex_credits
-from skipmark import VERSION, VIDEO, Replaced, analyze, stamp
+from skipmark import VERSION, VIDEO, Replaced, analyze, past_card, stamp
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 HOSTS = {"127.0.0.1", "localhost", "host.docker.internal"}
@@ -196,7 +196,7 @@ class Handler(BaseHTTPRequestHandler):
                     Handler.last = os.path.basename(path), found["credits"] and found["credits"]["start"]
             if error:
                 return self.reply(500, {"error": error})
-            self.reply(200, found)
+            self.reply(200, past_card(found) if req.get("skip_card") is True else found)
         except (BrokenPipeError, ConnectionResetError):
             pass                              # client gave up; the result is cached for its next try
         except Replaced as exc:               # the times of the old file must not be written for the new one

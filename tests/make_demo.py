@@ -1,6 +1,6 @@
 """Make a small invented season (drawn pictures, generated sound) for trying SkipMark without real episodes.
 
-Usage: python make_demo.py <folder>
+Usage: python make_demo.py <folder> [--quote]      --quote: a quotation on black follows the opening, another one in every episode
 Writes <folder>/Sand City/Season 01/Sand City S01E01..04.mkv and <folder>/truth.json with the exact times.
 Needs an ffmpeg with drawtext (set FFMPEG if the first one found has none).
 """
@@ -28,6 +28,9 @@ CARDS = [TITLE,
          [("إخراج", 26, "0xE8B45A", 150), ("علّان العلاني", 48, "white", 200)],
          [("تصوير", 24, "0xE8B45A", 70), ("فلان بن فلان", 36, "white", 105), ("مونتاج", 24, "0xE8B45A", 185),
           ("علّان بن علّان", 36, "white", 220), ("موسيقى", 24, "0xE8B45A", 300), ("فلان الثاني", 36, "white", 335)]]
+
+
+QUOTES = ["الطريق الطويل يبدأ بخطوة", "من صبر على الرمل وصل البحر", "ما كل من مشى وصل", "البيت اللي ما فيه كتاب بيت بارد"]
 
 
 def card(lines, folder):
@@ -83,13 +86,15 @@ def tune(seed, seconds):
 
 
 def episode(job):
-    number, folder = job
+    number, folder, quoted = job
     start = 18 + 9 * number                    # the opening sits at a different time in every episode
     end, roll = start + INTRO, TOTAL - CREDITS
+    story = end + 7 + 2 * number if quoted else end       # half a second of black on both sides of the quotation
     tmp = tempfile.mkdtemp(prefix="demo-", dir=os.environ.get("TMPDIR"))
     try:
         shutil.copy(next(f for f in FONTS if f and os.path.isfile(f)), os.path.join(tmp, "font.ttf"))
         cards = [card(c, tmp) for c in CARDS]
+        quote = card([(QUOTES[number - 1], 26, "white", 180), ("كتاب الرمال", 18, "white", 230)], tmp)
         sound = np.concatenate([tune(100 + number, start), tune(1, INTRO), tune(200 + number, roll - end), tune(2, CREDITS)])
         with wave.open(os.path.join(tmp, "a.wav"), "wb") as f:
             f.setnchannels(1)
@@ -105,6 +110,8 @@ def episode(job):
             t = i / FPS
             if t >= roll:
                 img = cards[min(len(cards) - 1, int((t - roll) / (CREDITS / len(cards))))]
+            elif end <= t < story:
+                img = quote if end + 0.5 <= t < story - 0.5 else np.zeros_like(quote)
             else:
                 opening = start <= t < end
                 key = (7, int((t - start) // 5)) if opening else (1000 * number, int(t // 7), t >= end)
@@ -117,7 +124,7 @@ def episode(job):
         p.stdin.close()
         if p.wait():
             raise RuntimeError("encoding failed")
-        return {"file": os.path.basename(out), "intro": [start, end], "credits": roll}
+        return {"file": os.path.basename(out), "intro": [start, end], "credits": roll, **({"card_end": story} if quoted else {})}
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -127,7 +134,7 @@ if __name__ == "__main__":
     season = os.path.join(root, "Sand City", "Season 01")
     os.makedirs(season, exist_ok=True)
     with ProcessPoolExecutor(4) as pool:
-        truth = list(pool.map(episode, [(n, season) for n in range(1, 5)]))
+        truth = list(pool.map(episode, [(n, season, "--quote" in sys.argv[2:]) for n in range(1, 5)]))
     with open(os.path.join(root, "truth.json"), "w", encoding="utf-8") as f:
         json.dump(truth, f, indent=1)
     print(json.dumps(truth))

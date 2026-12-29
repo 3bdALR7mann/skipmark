@@ -1,6 +1,7 @@
 """End-to-end test of the Jellyfin plugin in a throwaway container (random password, media read-only).
 
-Usage: python jf_e2e.py <demo folder from make_demo.py>   (engine running with --map "/media=<demo folder>")
+Usage: python jf_e2e.py <demo folder from make_demo.py> [--skip-card]   (starts the engine itself, see e2e_engine.py)
+--skip-card: with the option that also skips the quotation after the opening, for a season made with --quote
 """
 import json
 import os
@@ -12,12 +13,18 @@ import time
 import urllib.error
 import urllib.request
 
+import e2e_engine
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 NAME, BASE = "skipmark-jf-test", "http://127.0.0.1:8098"
 MEDIA = os.path.abspath(sys.argv[1]).replace("\\", "/")
 AUTH = 'MediaBrowser Client="skipmark-test", Device="test", DeviceId="skipmark-test", Version="1"'
 truth = {int(re.search(r"E(\d+)", t["file"])[1]): t for t in json.load(open(os.path.join(MEDIA, "truth.json"), encoding="utf-8"))}
+PAST = "--skip-card" in sys.argv[2:]
+if PAST and not all("card_end" in t for t in truth.values()):
+    raise SystemExit("--skip-card needs a season made with: make_demo.py <folder> --quote")
+PORT = e2e_engine.start(MEDIA)                # before any container: a wrong path is found here
 token = None
 bad = 0
 
@@ -62,8 +69,8 @@ with open(dll, "rb") as s, \
         open(os.path.join(stage, "plugins", "SkipMark", "SkipMark.Jellyfin.dll"), "wb") as d:
     d.write(s.read())
 open(os.path.join(stage, "plugins", "configurations", "SkipMark.Jellyfin.xml"), "w").write(
-    '<?xml version="1.0" encoding="utf-8"?><PluginConfiguration><EngineUrl>http://host.docker.internal:8765</EngineUrl>'
-    "<Intros>true</Intros><Credits>true</Credits><Movies>false</Movies></PluginConfiguration>")
+    '<?xml version="1.0" encoding="utf-8"?><PluginConfiguration><EngineUrl>http://host.docker.internal:%d</EngineUrl>' % PORT +
+    "<Intros>true</Intros><Credits>true</Credits><Movies>false</Movies>" + ("<SkipCard>true</SkipCard>" if PAST else "") + "</PluginConfiguration>")
 print("cp", docker("cp", stage + "/.", NAME + ":/config/").stderr[-200:])
 print("start", docker("start", NAME).returncode)
 wait(lambda: api("GET", "/System/Info/Public").get("Version"), 180, "server start")
@@ -110,11 +117,23 @@ for e in sorted(eps, key=lambda e: e.get("IndexNumber") or 0):
     seg = api("GET", f"/MediaSegments/{e['Id']}")["Items"]
     print(f"E{e.get('IndexNumber')} dur={e['RunTimeTicks'] / 1e7:.0f}", [(s["Type"], round(s["StartTicks"] / 1e7, 1), round(s["EndTicks"] / 1e7, 1)) for s in seg])
     want, got = truth[e["IndexNumber"]], {s["Type"]: s for s in seg}
-    for name, kind, side, right in (("intro start", "Intro", "StartTicks", want["intro"][0]), ("intro end", "Intro", "EndTicks", want["intro"][1]),
+    for name, kind, side, right in (("intro start", "Intro", "StartTicks", want["intro"][0]), ("intro end", "Intro", "EndTicks", want["card_end"] if PAST else want["intro"][1]),
                                     ("credits start", "Outro", "StartTicks", want["credits"])):
         if kind not in got or abs(got[kind][side] / 1e7 - right) > 1:
             bad += 1
             print("FAILED", name, "should be", right)
+if "card_end" in next(iter(truth.values())):      # the option is changed after the scan: do the segments that are already there follow?
+    plugin = next(p["Id"] for p in api("GET", "/Plugins") if p["Name"] == "SkipMark")
+    api("POST", f"/Plugins/{plugin}/Configuration", {**api("GET", f"/Plugins/{plugin}/Configuration"), "SkipCard": not PAST})
+    api("POST", f"/ScheduledTasks/Running/{task['Id']}")
+    time.sleep(5)
+    wait(lambda: api("GET", f"/ScheduledTasks/{task['Id']}")["State"] == "Idle", 540, "second segment task")
+    for e in eps:
+        want, seg = truth[e["IndexNumber"]], api("GET", f"/MediaSegments/{e['Id']}")["Items"]
+        got = [s["EndTicks"] / 1e7 for s in seg if s["Type"] == "Intro"]
+        if len(got) != 1 or abs(got[0] - (want["intro"][1] if PAST else want["card_end"])) > 1:
+            bad += 1
+            print(f"FAILED E{e['IndexNumber']} after the option was changed: the opening ends at {got}")
 log = docker("logs", NAME)
 print("\n".join([ln[:260] for ln in (log.stdout + log.stderr).splitlines() if "skipmark" in ln.lower() or "[ERR]" in ln][-15:]))
 print("FAILED" if bad else "ok     every segment within one second")

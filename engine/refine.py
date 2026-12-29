@@ -20,8 +20,7 @@ def frames(path, start, length):
 def lettered(path, start, length, fps=FPS):
     """Per frame: 0 nothing as bright as a title, 1 lettering on black, 2 a picture.
     Read larger than the rest: small credits on black vanish at 64 x 36."""
-    return np.array([0 if (f >= LETTERING).sum() < 3 else 1 if np.percentile(f, 90) < 28 else 2
-                     for f in media.frames(path, start, length, fps, 160, 90, gray=True, bars=True)], dtype=np.int8)
+    return np.array([written(f) for f in media.frames(path, start, length, fps, 160, 90, gray=True, bars=True)], dtype=np.int8)
 
 
 def dark_scene(path, start, end):
@@ -125,14 +124,50 @@ def same_moment(path, since, at, why, pairs, until):
     return votes >= 2 and 3 * votes >= 2 * len(pairs)
 
 
-def shared_card(path, t, pairs, fps=4, longest=32):
-    """The titles end at `t`. When a card with lettering on black follows at once, in the neighbours too (the name of the episode, a
-    quotation), return the second at which this episode has read it out, else None. How long it stays differs with the length of the
-    text, so the card is followed here as long as it does not change. Other lettering after it (a date) is story."""
+def written(f):
+    """What a frame of 160 x 90 shows: 0 nothing as bright as a title, 1 lettering on black, 2 a picture."""
+    return 0 if (f >= LETTERING).sum() < 3 else 1 if np.percentile(f, 90) < 28 else 2
+
+
+def same_card(f, g):
+    a, b = f - f.mean(), g - g.mean()
+    return (a * b).mean() >= 0.8 * max(float(a.std() * b.std()), 1e-6)
+
+
+def part_of(f, card):
+    """Is all the lettering of this frame also on the card? It can be fainter or not complete yet."""
+    lit = f >= LETTERING
+    return lit.sum() >= 3 and (lit & (card >= 0.7 * LETTERING)).sum() >= 0.8 * lit.sum()
+
+
+def card_start(path, t, back=2.0, longest=32, fps=4):
+    """`t` can lie inside a card on black, because it fades in, or because black with a few small words looks the same in every episode:
+    the second at which its lettering comes up. Anything else stays."""
+    for reach, rate in ((back, FPS), (longest, fps)):
+        lo = max(0.0, t - reach)
+        fs = [f.astype(np.float32) for f in media.frames(path, lo, t - lo + 0.3, rate, 160, 90, gray=True, bars=True)] if reach else []
+        at = k = min(int(round((t - lo) * rate)), len(fs) - 1)
+        if at < 0 or written(fs[at]) != 1:
+            return t
+        while k >= 0 and written(fs[k]) == 1 and part_of(fs[k], fs[at]):
+            k -= 1
+        if k >= 0:
+            first = min(t, lo + (k + 1) / rate)
+            return first if rate == FPS else card_start(path, first, longest=0)
+    return t
+
+
+def shared_card(path, t, pairs, fps=4, longest=32, inside=True):
+    """The titles end at `t`. When a card with lettering on black follows at once, in the neighbours too, return (the second at which it
+    comes, the second at which this episode has read it out, is it the same lettering there), else None. The same lettering in every
+    episode is one more title of the opening; the name of the episode or a quotation is another one each time.
+    How long it stays differs with the length of the text, so the card is followed here as long as it does not change. Other lettering
+    after it (a date) is story. inside: `t` can lie inside the card."""
     if len(pairs) < 2:
         return None
+    t = card_start(path, t) if inside else t
     fs = [f.astype(np.float32) for f in media.frames(path, t, longest, fps, 160, 90, gray=True, bars=True)]
-    kinds = [0 if (f >= LETTERING).sum() < 3 else 1 if np.percentile(f, 90) < 28 else 2 for f in fs]
+    kinds = [written(f) for f in fs]
     first = next((k for k, v in enumerate(kinds[:2 * fps]) if v), None)
     if first is None or first + 2 * fps >= len(fs) or kinds[first] != 1:
         return None
@@ -143,10 +178,6 @@ def shared_card(path, t, pairs, fps=4, longest=32):
         return np.percentile(f, 75) - np.percentile(f, 25) <= 3
     if not plain(card):
         return None
-
-    def same(f):
-        a, b = card - card.mean(), f - f.mean()
-        return (a * b).mean() >= 0.8 * max(float(a.std() * b.std()), 1e-6)
 
     def grown(f):
         """The same lettering with more letters: a title can build up one letter after the other."""
@@ -164,26 +195,29 @@ def shared_card(path, t, pairs, fps=4, longest=32):
         return k < len(fs) and kinds[k] == 1 and plain(fs[k])
     end = first + fps
     while end < len(fs) and kinds[end] == 1 and (holds(end) or holds(end + 1)) and not moves(fs[end]):      # one bad reading is no end
-        if not same(fs[end]):
+        if not same_card(card, fs[end]):
             if end - first > 3 * fps or not grown(fs[end]):
                 break
             card = fs[end]
         end += 1
     if end >= len(fs) or end - first < 1.5 * fps:                  # it never goes, or it is only a flash
         return None
-    votes, fine = 0, 3 * fps                                       # the black before the card can be a second or two longer there, or
+    votes, alike, fine = 0, 0, 3 * fps                                       # the black before the card can be a second or two longer there, or
     hold = fine * 5 // 4                                           # so short that only a close reading sees it
     for f, shift in pairs:
         if t + shift >= 1:                                         # their card must come up here too: one that was already there is
-            theirs = lettered(f, t + shift - 1, 7, fine) == 1      # the longer name of their episode, and says nothing about this card
-            votes += any(theirs[k:k + hold].all() and not theirs[k - 2:k].any() and -3 <= k / 3 - fps - first <= 10
-                         for k in range(2, len(theirs) - hold + 1))
+            near = [x.astype(np.float32) for x in media.frames(f, t + shift - 1, 7, fine, 160, 90, gray=True, bars=True)]
+            theirs = np.array([written(x) for x in near]) == 1     # the longer name of their episode, and says nothing about this card
+            k = next((k for k in range(2, len(theirs) - hold + 1)
+                      if theirs[k:k + hold].all() and not theirs[k - 2:k].any() and -3 <= k / 3 - fps - first <= 10), None)
+            votes += k is not None
+            alike += k is not None and same_card(card, near[k + hold - 1])
     if votes < 2 or 3 * votes < 2 * len(pairs):
         return None
     black = end
     while black < len(fs) and kinds[black] == 0 and black - end < LONG_BLACK // FPS * fps:
         black += 1
-    return t + black / fps
+    return t, t + black / fps, bool(2 * alike > votes)
 
 
 def opening_edge(path, t, kind, duration, exact=False, pairs=()):

@@ -263,5 +263,8 @@ def find_title(path, near, report=None):
             continue
         start, end = edges[0], fade_in(path, edges[1])
         if LEAST <= end - start <= MOST:
-            return {"start": round(start, 3), "end": round(end, 3), "confidence": "medium", "method": f"title card {votes}/{len(near)}"}
+            title = plain_around(path, first, last, False) if cards else None      # the end in front of the name of the episode
+            stop = title[1] if title and title[1] < end - 1 and title[1] - start >= LEAST else None
+            return {"start": round(start, 3), "end": round(stop or end, 3), "confidence": "medium",
+                    "method": f"title card {votes}/{len(near)}{'+card' if stop else ''}", **({"card_end": round(end, 3)} if stop else {})}
     return None

@@ -3,7 +3,7 @@
 Episodes: compares the file with its neighbours in the same folder/season (repeated audio) and reads the picture.
 Single videos and films: end credits only, from the picture.
 
-CLI:  python skipmark.py <video or folder> [--json] [--edl] [--force] [--refine]
+CLI:  python skipmark.py <video or folder> [--json] [--edl] [--force] [--refine] [--skip-card]
 """
 import argparse
 import contextlib
@@ -26,13 +26,13 @@ from refine import dark_scene, fade_in, opening_edge, same_moment, shared_card
 from shared import FPS as PICS, black_until, equal_frames, opening_last, opening_pairs, opening_start, own_picture, same_opening
 from titles import find_title
 
-VERSION = 46                   # part of the cache key: raise it when results can change
+VERSION = 49                   # part of the cache key: raise it when results can change
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg"}
 EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})(?!\d)|(?<!\d)(\d{1,2})x(\d{2,4})(?!\d)")
 # "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
 # Resolutions (1080p/720p/1080i) and separated years (WALL-E.2008, Episode.2023) are excluded.
 EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|الحلقة|حلقة)([ ._-]*)(\d{1,4})(?!\d|[pi](?:[^a-zA-Z]|$))", re.IGNORECASE)
-SEASON_DIR = re.compile(r"(?:season|s|الموسم|موسم)[ ._-]*(\d{1,2})$", re.IGNORECASE)
+SEASON_DIR = re.compile(r"(?<![^\W\d_])(?:season|s|الموسم|موسم)[ ._-]*(\d{1,2})$", re.IGNORECASE)
 NEIGHBOURS = 7
 RESOLUTION = re.compile(r"\d{3,4}[pi]|[48]k")
 LOCK = threading.Lock()       # one heavy analysis at a time
@@ -94,6 +94,30 @@ def plain_title(title):
     return " ".join(words), year
 
 
+def longer_names(scan, folder, name, years, taken):
+    """{number: file} of the names that go on where this one ends, or the other way round. years: of the files with this name.
+    Nothing when it can be several shows: a number comes twice, there is more than one year, or two names go on in different ways."""
+    names, years, found = set(), set(years), {}
+
+    def related(other):
+        theirs, when = plain_title(other)
+        if theirs != name and theirs and (theirs.startswith(name + " ") or name.startswith(theirs + " ")):
+            names.add(theirs)
+            years.update({when} - {None})
+            return True
+        return False
+    scan([folder], related, own=True)
+    chain = sorted(names, key=len)
+    if len(years) > 1 or not all(b.startswith(a + " ") for a, b in zip(chain, chain[1:])):
+        return found
+    for one in chain:
+        part = scan([folder], lambda other: related(other) and plain_title(other)[0] == one, own=True)
+        if part.keys() & {*taken, *found}:
+            return {}
+        found.update(part)
+    return found
+
+
 def neighbours(path, trouble=None):
     """Closest episodes of the same season, one file per episode: same folder, else sibling folders (one per episode)."""
     me = episode_key(path)
@@ -137,6 +161,8 @@ def neighbours(path, trouble=None):
     several = len(years) > 1 or bool(alike.keys() & {me[1], *best})
     if not several:
         best = {**alike, **best}
+        if mine and SEASON_DIR.search(os.path.basename(folder)):     # the folder is one season: "Harbor S05E01" belongs to "Harbor P D S05E02"
+            best = {**longer_names(scan, folder, name, years | {year} - {None}, {me[1], *best}), **best}
     if len(best) < 2:
         try:
             titles = [show_title(n) for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in VIDEO]
@@ -281,15 +307,16 @@ def find_intro(path, dur, a, others, report=None):
             w0 = "shared " + w0
     pairs = opening_pairs(a, others, e)
     t1, w1 = opening_edge(path, e, "end", dur, pairs=pairs)
+    at = e, False                                  # what the end was looked for with
     seen = opening_last(path, e, pairs)
     if seen is not None and t1 < seen - 0.4:      # the titles are still on screen there
         t1, w1 = opening_edge(path, seen, "end", dur, exact=True, pairs=pairs)
-        w1 = "shared " + w1
+        w1, at = "shared " + w1, (seen, True)
     elif seen is not None and seen >= e - 0.5 and t1 > seen + 0.7:
         # Sound and picture both end here, so a black gap further on belongs to the story.
         t2, w2 = opening_edge(path, seen, "end", dur, exact=True, pairs=pairs)
         if w2 != "picture":
-            t1, w1 = t2, "shared " + w2
+            t1, w1, at = t2, "shared " + w2, (seen, True)
         else:
             dark = dark_scene(path, seen, t1)
             if dark is not None and dark < t1 - 0.4:
@@ -301,22 +328,44 @@ def find_intro(path, dur, a, others, report=None):
         if same_moment(path, seen, t1, w1, pairs, e + 1.5) and named(seen, t1):
             w1 = "own card " + w1
         elif t2 - t0 >= 12 and (seen >= e - 10 or not clear):
-            t1, w1 = t2, "own picture " + w2
+            t1, w1, at = t2, "own picture " + w2, (seen, True)
         elif not clear and not (w1 == "black" and t1 > e and black_until(path, e, t1)):
             return None
     if t1 - t0 < 12:
         return None
-    black_end = "black" in w1
-    read = shared_card(path, t1, pairs)
-    if read is not None:
-        t2, why = opening_edge(path, read, "end", dur, exact=True)      # to the exact picture
-        snapped = abs(t2 - read) <= 0.5
-        t1, w1 = (t2 if snapped else read), w1 + "+card"
-        black_end = black_end or (why == "black" if snapped else True)
-    if black_end:
-        t1 = fade_in(path, t1)
+    black_end, card = "black" in w1, None
+
+    def read_out(t):
+        """The end of a card to the exact picture."""
+        t2, why = opening_edge(path, t, "end", dur, exact=True)
+        snapped = abs(t2 - t) <= 0.5
+        return (t2, why == "black") if snapped else (t, True)
+    if black_end:                                          # small lettering counts as black: look in front of it, not behind it
+        bare = opening_edge(path, at[0], "end", dur, exact=at[1])[0]
+        card = shared_card(path, bare, pairs) if t0 + 12 <= bare < t1 - 0.5 else None
+    card = card or shared_card(path, t1, pairs)
+    if card and card[2]:                                   # one more title of the opening
+        t2, black = read_out(card[1])
+        if t2 > t1:
+            t1, black_end = t2, black
+        card = shared_card(path, t1, pairs, inside=False)
+        card = None if card and card[2] else card
+    if card and card[0] - t0 >= 12:                        # something to read: the opening ends in front of it, past_card() goes behind it
+        t1, w1 = card[0], w1 + "+card"
+        read, black = read_out(card[1])
+        faded = fade_in(path, read) if black_end or black else read
+        card = faded if faded > t1 + 1 else read
+    else:
+        card = None
+        t1 = fade_in(path, t1) if black_end else t1
     return {"start": round(float(t0), 3), "end": round(float(t1), 3), "confidence": "high" if share >= 0.6 else "medium",
-            "method": f"audio {support}/{len(others)}+{w0}/{w1}"}
+            "method": f"audio {support}/{len(others)}+{w0}/{w1}", **({"card_end": round(float(card), 3)} if card else {})}
+
+
+def past_card(result):
+    """The same answer with an opening that also covers the quotation or the name of the episode on black that follows it."""
+    intro = result.get("intro")
+    return {**result, "intro": {**intro, "end": intro["card_end"]}} if intro and intro.get("card_end") else result
 
 
 def find_opening(path, dur, a, heads, films, report):
@@ -493,6 +542,7 @@ def main():
     ap.add_argument("--edl", action="store_true", help="write a .edl file next to each video")
     ap.add_argument("--force", action="store_true", help="ignore cached results")
     ap.add_argument("--refine", action="store_true", help="go further than Plex: move the start to the first card, use the closing music")
+    ap.add_argument("--skip-card", action="store_true", help="the opening also covers a quotation on black that follows it")
     a = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):      # file names in any language, also into a pipe on Windows
         stream.reconfigure(encoding="utf-8", errors="replace")
@@ -504,6 +554,8 @@ def main():
     for f in files:
         try:
             r = analyze(f, a.force, refine=a.refine)
+            if a.skip_card:
+                r = past_card(r)
         except Exception as exc:
             bad += 1
             print(f"FAILED {f}: {exc}", file=sys.stderr, flush=True)

@@ -4,7 +4,9 @@ Checks: engine off -> task fails visibly; dry run writes nothing; write fills ma
 a second run without 'replace' changes nothing; replace leaves correct markers alone;
 a broken credits marker at 0:00 is repaired and backed up.
 
-Usage: python emby_e2e.py <demo folder from make_demo.py>   (engine running with --map "/media=<demo folder>")
+A season made with --quote also shows that the option for the quotation after the opening works.
+
+Usage: python emby_e2e.py <demo folder from make_demo.py>   (starts the engine itself, see e2e_engine.py)
 """
 import json
 import os
@@ -17,12 +19,15 @@ import time
 import urllib.error
 import urllib.request
 
+import e2e_engine
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 NAME, BASE = "skipmark-emby-test", "http://127.0.0.1:8099/emby"
 MEDIA = os.path.abspath(sys.argv[1]).replace("\\", "/")
 truth = json.load(open(os.path.join(MEDIA, "truth.json"), encoding="utf-8"))
 AUTH = 'Emby Client="skipmark-test", Device="test", DeviceId="skipmark-test", Version="1"'
+PORT = e2e_engine.start(MEDIA)                # before any container: a wrong path is found here
 token = None
 bad = []
 
@@ -33,13 +38,13 @@ def check(what, ok):
         bad.append(what)
 
 
-def on_time(found):
+def on_time(found, end=lambda t: t["intro"][1]):
     """Every marker within one second of the time the invented season was made with."""
     right = True
     for t in truth:
         n = str(int(re.search(r"E(\d+)", t["file"])[1]))
         got = {k: s for k, s in next(v for key, v in found.items() if key.endswith("/" + n)) if k != "Chapter"}
-        for name, want in (("IntroStart", t["intro"][0]), ("IntroEnd", t["intro"][1]), ("CreditsStart", t["credits"])):
+        for name, want in (("IntroStart", t["intro"][0]), ("IntroEnd", end(t)), ("CreditsStart", t["credits"])):
             if name not in got or abs(got[name] - want) > 1:
                 right = False
                 print("    episode", n, name, "is", got.get(name), "should be", want)
@@ -78,7 +83,7 @@ def wait(check, seconds, what):
 
 
 def options(**kw):
-    o = {"EngineUrl": "http://host.docker.internal:8765", "WriteMarkers": False, "ReplaceExisting": False,
+    o = {"EngineUrl": f"http://host.docker.internal:{PORT}", "WriteMarkers": False, "ReplaceExisting": False,
          "Intros": True, "Credits": True, "Movies": False, "OnlySeries": "", **kw}
     f = os.path.join(HERE, "SkipMark.json")
     with open(f, "w", encoding="utf-8") as h:
@@ -200,6 +205,11 @@ check("7 with the opening switched off its markers stay, even when replacing", r
       and only(markers(), "IntroStart", "IntroEnd") == only(broken, "IntroStart", "IntroEnd") != only(wrote, "IntroStart", "IntroEnd"))
 options(WriteMarkers=True, ReplaceExisting=True)
 check("7 switched on again it replaces them", run()[0] == "Completed" and {k: sorted(v) for k, v in markers().items()} == {k: sorted(v) for k, v in wrote.items()})
+if all("card_end" in t for t in truth):
+    options(WriteMarkers=True, ReplaceExisting=True, SkipCard=True)
+    check("8 with the option on it goes past the quotation", run()[0] == "Completed" and on_time(markers(), lambda t: t["card_end"]))
+    options(WriteMarkers=True, ReplaceExisting=True)
+    check("8 switched off again it stops before it", run()[0] == "Completed" and on_time(markers()))
 print("backup lines :", docker("exec", NAME, "sh", "-c", "wc -l < /config/plugins/configurations/SkipMark/replaced-markers.tsv").stdout.strip())
 log = docker("exec", NAME, "sh", "-c", "grep -h SkipMark /config/logs/embyserver*.txt | grep -iE 'finished|error' | tail -8")
 print(log.stdout[-1500:])

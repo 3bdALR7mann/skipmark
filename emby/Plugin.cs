@@ -101,6 +101,11 @@ namespace SkipMark.Emby
             "شغّال = SkipMark يعلّم المقدمة، ويحتاج ثلاث حلقات من الموسم على الأقل. مطفي = ما يلمس المقدمات، وتبقى علامات Emby نفسه مثل ما هي.")]
         public bool Intros { get; set; } = true;
 
+        [Title("Also skip the quote after the opening", "تخطي المقولة بعد المقدمة")]
+        [Help("Some series show a quotation or the name of the episode on black right after the opening. On = the skip button jumps over it too. Off = it stops before it, so you can read it. Markers that are already there change only when Replace is on.",
+            "بعض المسلسلات تعرض بعد المقدمة مقولة أو اسم الحلقة على شاشة سودة. شغّال = زر التخطي يتخطاها بعد. مطفي = يوقف قبلها عشان تقراها. العلامات الموجودة ما تتغير إلا إذا شغّلت الاستبدال.")]
+        public bool SkipCard { get; set; } = false;
+
         [Title("Skip the end credits", "تخطي تتر النهاية")]
         [Help("On = SkipMark marks where the end credits begin. Off = it leaves them alone.", "شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يلمسه.")]
         public bool Credits { get; set; } = true;
@@ -312,6 +317,7 @@ namespace SkipMark.Emby
         public string path { get; set; }
         public bool intros { get; set; }
         public bool credits { get; set; }
+        public bool skip_card { get; set; }
     }
 
     /// <summary>What the last scan did, for the settings page.</summary>
@@ -657,7 +663,7 @@ namespace SkipMark.Emby
                 return false;
             }
 
-            var found = await Ask(url, item.Path, wantIntro, wantCredits, cancel).ConfigureAwait(false);
+            var found = await Ask(url, new Request { path = item.Path, intros = wantIntro, credits = wantCredits, skip_card = o.SkipCard }, cancel).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
             var intro = wantIntro ? found.intro : null;
             var credits = wantCredits ? found.credits : null;
@@ -703,17 +709,17 @@ namespace SkipMark.Emby
         }
 
         /// <summary>A connection that breaks off is no answer: ask again as soon as the engine is there, three times in all.</summary>
-        private async Task<Result> Ask(string url, string path, bool intros, bool credits, CancellationToken cancel)
+        private async Task<Result> Ask(string url, Request what, CancellationToken cancel)
         {
             for (var n = 1; ; n++)
             {
                 try
                 {
-                    return await AskOnce(url, path, intros, credits, cancel).ConfigureAwait(false);
+                    return await AskOnce(url, what, cancel).ConfigureAwait(false);
                 }
                 catch (HttpRequestException e) when (n < 3 && !cancel.IsCancellationRequested)
                 {
-                    log.Warn("SkipMark: {0}: {1} Asking again.", path, e.Message);
+                    log.Warn("SkipMark: {0}: {1} Asking again.", what.path, e.Message);
                     if (!await EngineBack(url, cancel).ConfigureAwait(false)) throw new EngineGoneException(e.Message, e);
                 }
                 catch (OperationCanceledException e) when (!cancel.IsCancellationRequested)
@@ -741,9 +747,9 @@ namespace SkipMark.Emby
             return false;
         }
 
-        private async Task<Result> AskOnce(string url, string path, bool intros, bool credits, CancellationToken cancel)
+        private async Task<Result> AskOnce(string url, Request what, CancellationToken cancel)
         {
-            using (var body = new StringContent(json.SerializeToString(new Request { path = path, intros = intros, credits = credits }), Encoding.UTF8, "application/json"))
+            using (var body = new StringContent(json.SerializeToString(what), Encoding.UTF8, "application/json"))
             using (var r = await EngineLink.Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false))
             {
                 var text = await r.Content.ReadAsStringAsync().ConfigureAwait(false);

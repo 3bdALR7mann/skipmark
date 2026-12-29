@@ -40,6 +40,10 @@
         <div class="fieldDescription" data-t="introsHelp"></div>
       </div>
       <div class="smCheck">
+        <label class="emby-checkbox-label"><input id="smCard" type="checkbox" is="emby-checkbox" /><span data-t="card"></span></label>
+        <div class="fieldDescription" data-t="cardHelp"></div>
+      </div>
+      <div class="smCheck">
         <label class="emby-checkbox-label"><input id="smCredits" type="checkbox" is="emby-checkbox" /><span data-t="credits"></span></label>
         <div class="fieldDescription" data-t="creditsHelp"></div>
       </div>
@@ -71,6 +75,7 @@
         lead: 'يكتشف وين تبدأ المقدمة والتتر، عشان يطلع زر التخطي بوقته. كل شي يشتغل على جهازك.',
         engine: 'المحرك', scan: 'الفحص', find: 'وش يكتشف', link: 'الاتصال',
         intros: 'تخطي المقدمة', introsHelp: 'شغّال = SkipMark يعلّم المقدمة، ويحتاج ثلاث حلقات من الموسم على الأقل. مطفي = ما يفحص المقدمات.',
+        card: 'تخطي المقولة بعد المقدمة', cardHelp: 'بعض المسلسلات تعرض بعد المقدمة مقولة أو اسم الحلقة على شاشة سودة. شغّال = زر التخطي يتخطاها بعد. مطفي = يوقف قبلها عشان تقراها. إذا غيّرته، ابدأ الفحص عشان تتحدث الحلقات اللي انفحصت من قبل.',
         credits: 'تخطي تتر النهاية', creditsHelp: 'شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يفحصه.',
         movies: 'الأفلام أيضًا', moviesHelp: 'التتر بس، لأن الفيلم ما عنده حلقات نقارن معها.',
         url: 'عنوان المحرك', urlHelp: 'المحرك هو برنامج SkipMark اللي يقرا الفيديو. لا تغيّر العنوان إلا إذا Jellyfin في Docker، واكتب: http://host.docker.internal:8765',
@@ -82,6 +87,7 @@
         lead: 'Finds where the opening and the end credits begin, so the skip button shows up on time. Everything runs on your own computer.',
         engine: 'Engine', scan: 'Scan', find: 'What to find', link: 'Connection',
         intros: 'Skip the opening', introsHelp: 'On = SkipMark marks the opening. Needs at least three episodes of the season. Off = it does not look for openings.',
+        card: 'Also skip the quote after the opening', cardHelp: 'Some series show a quotation or the name of the episode on black right after the opening. On = the skip button jumps over it too. Off = it stops before it, so you can read it. After a change, start the scan to update the episodes that were scanned before.',
         credits: 'Skip the end credits', creditsHelp: 'On = SkipMark marks where the end credits begin. Off = it does not look for them.',
         movies: 'Movies too', moviesHelp: 'End credits only. A movie has no opening to compare.',
         url: 'Engine address', urlHelp: 'The engine is the SkipMark program that reads the videos. Change this only when Jellyfin runs in Docker: http://host.docker.internal:8765',
@@ -142,11 +148,12 @@
       }
 
       function save() {
-        var typed = new URL(page.querySelector('#smUrl').value.trim()), url = typed.origin + typed.pathname.replace(/\/+$/, ''), intros = page.querySelector('#smIntros').checked,
+        var typed = new URL(page.querySelector('#smUrl').value.trim()), url = typed.origin + typed.pathname.replace(/\/+$/, ''), intros = page.querySelector('#smIntros').checked, card = page.querySelector('#smCard').checked,
           credits = page.querySelector('#smCredits').checked, movies = page.querySelector('#smMovies').checked;
         return ApiClient.getPluginConfiguration(id).then(function (c) {
           c.EngineUrl = url;
           c.Intros = intros;
+          c.SkipCard = card;
           c.Credits = credits;
           c.Movies = movies;
           return ApiClient.updatePluginConfiguration(id, c);
@@ -176,6 +183,7 @@
         ApiClient.getPluginConfiguration(id).then(function (c) {
           page.querySelector('#smUrl').value = c.EngineUrl;
           page.querySelector('#smIntros').checked = c.Intros;
+          page.querySelector('#smCard').checked = c.SkipCard;
           page.querySelector('#smCredits').checked = c.Credits;
           page.querySelector('#smMovies').checked = c.Movies;
           lock(false);

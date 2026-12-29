@@ -1,5 +1,6 @@
 * text=auto
 *.cmd text eol=crlf
+hooks/* text eol=lf
 *.png binary
 *.bmp binary
 *.ico binary
