@@ -30,6 +30,8 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool Intros { get; set; } = true;
 
+    public bool SkipCard { get; set; }
+
     public bool Credits { get; set; } = true;
 
     public bool Movies { get; set; }
@@ -141,7 +143,7 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
 
         // StringContent (not PostAsJsonAsync) so the request carries a Content-Length instead of being chunked.
         using var body = new StringContent(
-            JsonSerializer.Serialize(new { path = item.Path, intros = wantIntro, credits = o.Credits }), Encoding.UTF8, "application/json");
+            JsonSerializer.Serialize(new { path = item.Path, intros = wantIntro, credits = o.Credits, skip_card = o.SkipCard }), Encoding.UTF8, "application/json");
         using var reply = await Send(o.Url(), body, cancellationToken).ConfigureAwait(false);
         if (!reply.IsSuccessStatusCode)
         {

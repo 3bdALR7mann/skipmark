@@ -4,8 +4,10 @@ import contextlib
 import hashlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -24,6 +26,10 @@ import shared  # noqa: E402
 import skipmark  # noqa: E402
 import slides  # noqa: E402
 import titles  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e_engine  # noqa: E402
+import library_check  # noqa: E402
 
 
 class Tape:
@@ -132,6 +138,139 @@ class ShowsOfSeveralYears(unittest.TestCase):
 
     def test_names_of_episodes_before_the_number(self):
         self.each(["The Pilot S01E01.mkv", "Going Home S01E02.mkv", "Summer 2003 S01E03.mkv"])
+
+
+class LongAndShortNamesInOneSeason(unittest.TestCase):
+    """One episode comes from another release and spells the show differently. Seen in a real library after 0.5.4."""
+
+    def near(self, folder, me, *names):
+        with tempfile.TemporaryDirectory() as top:
+            d = os.path.join(top, folder)
+            os.makedirs(d)
+            for name in (me, *names):
+                open(os.path.join(d, name), "w").close()
+            return sorted(os.path.basename(x) for x in skipmark.neighbours(os.path.join(d, me)))
+
+    def test_the_odd_one_is_compared_with_its_season(self):
+        long = [f"Harbor.P.D.S05E0{n}.1080p.mkv" for n in (2, 3, 4)]
+        for folder in ("Harbor (2004)/Season 05", "الموسم 5"):
+            self.assertEqual(self.near(folder, "Harbor.S05E01.The.First.Tide.1080p.mkv", *long), long)
+            self.assertEqual(len(self.near(folder, *long, "Harbor.S05E01.The.First.Tide.1080p.mkv")), 3)
+        short = [f"Rangers.S01E0{n}.mkv" for n in (1, 2, 4)]
+        self.assertEqual(self.near("Season 01", "Rangers.A.Canyon.Story.S01E03.mkv", *short), short)
+
+    def test_two_shows_stay_apart(self):
+        dark, matter = [f"Dark.S01E0{n}.mkv" for n in (1, 2, 3)], [f"Dark.Matter.S01E0{n}.mkv" for n in (3, 4, 5)]
+        self.assertEqual(self.near("Season 01", *dark, *matter), dark[1:])            # number 3 comes twice
+        self.assertEqual(self.near("Season 01", *matter, *dark), matter[1:])
+        self.assertEqual(self.near("Downloads", *dark, "Dark.Matter.S01E04.mkv"), dark[1:])      # nothing says that this folder is one season
+        self.assertEqual(self.near("Season 01", *dark, "Darkness.S01E04.mkv", "Other.S01E05.mkv"), dark[1:])
+        self.assertEqual(self.near("Season 01", "Show.S01E01.mkv", "Show.A.S01E02.mkv", "Show.B.S01E02.mkv", "Show.A.S01E03.mkv"), [])
+        self.assertEqual(self.near("Season 01", "Show.1999.S01E01.mkv", "Show.A.2003.S01E02.mkv", "Show.A.2003.S01E03.mkv"), [])
+        for folder in ("Downloads 1", "Shows 2", "مسلسلات 1"):                                  # a number at the end is no season
+            season = "S02" if "2" in folder else "S01"
+            self.assertEqual(self.near(folder, f"Dark.{season}E01.mkv", f"Dark.Matter.{season}E02.mkv", f"Dark.Matter.{season}E03.mkv"), [], folder)
+        for one, two in (("Show.A.1999", "Show.A.2003"), ("Show.A", "Show.B")):
+            self.assertEqual(self.near("Season 01", "Show.S01E01.mkv", f"{one}.S01E02.mkv", f"{one}.S01E03.mkv", f"{two}.S01E04.mkv", f"{two}.S01E05.mkv"), [])
+
+
+class EndToEndPreflight(unittest.TestCase):
+    """The end-to-end tests stop before any container when the engine would not find the demo folder."""
+
+    def ask(self, media, source="/media", **state):
+        maps = [server.mapping(f"{source}={media}")]
+        with mock.patch.multiple(server.Handler, **{"maps": maps, "refine": True, "problem": None, "log_message": lambda *a: None, **state}), \
+                mock.patch.object(server, "folders", lambda: []):
+            engine = server.Server(("127.0.0.1", 0), server.Handler)
+            threading.Thread(target=engine.serve_forever, daemon=True).start()
+            try:
+                e2e_engine.preflight(engine.server_address[1], media)
+            finally:
+                engine.shutdown()
+                engine.server_close()
+
+    def test_right_and_wrong_engines(self):
+        with tempfile.TemporaryDirectory() as media, tempfile.TemporaryDirectory() as other:
+            self.ask(media)
+            with self.assertRaisesRegex(SystemExit, "Wrong --map"):       # what Git Bash makes of "/media=C:/demo"
+                self.ask(media, "C:/Program Files/Git/media")
+            with self.assertRaisesRegex(SystemExit, "Wrong --map"):
+                self.ask(media, maps=[("/media", other)])
+            with self.assertRaisesRegex(SystemExit, "without --refine"):
+                self.ask(media, refine=False)
+            with mock.patch.object(server, "HOME", other), self.assertRaisesRegex(SystemExit, "not the one in"):
+                self.ask(media)
+
+    def test_no_test_counts_on_an_engine_that_is_already_there(self):
+        for name in ("emby_e2e.py", "jf_e2e.py"):
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), name), encoding="utf-8") as f:
+                code = f.read()
+            self.assertIn("e2e_engine.start(MEDIA)", code, name)
+            self.assertNotIn("8765", code, name)
+            self.assertLess(code.index("e2e_engine.start(MEDIA)"), code.index('docker("rm"'), name)
+
+
+class LibraryGate(unittest.TestCase):
+    """No release without a run of this very engine on real episodes."""
+
+    def test_a_module_that_was_not_committed_stops_the_tag(self):
+        hook = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "pre-push")
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            def git(*args, **k):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=d, capture_output=True, text=True, **k)
+            if git("init").returncode:
+                self.skipTest("no git")
+            os.makedirs(os.path.join(d, "engine")), os.makedirs(os.path.join(d, "tests")), os.makedirs(os.path.join(d, "hooks"))
+            for name, text in (("engine/a.py", ""), ("tests/library_check.py", "print('asked')")):
+                with open(os.path.join(d, name), "w") as f:
+                    f.write(text)
+            with open(hook, "rb") as f, open(os.path.join(d, "hooks", "pre-push"), "wb") as g:
+                g.write(f.read().replace(b"\r\n", b"\n"))
+            os.chmod(os.path.join(d, "hooks", "pre-push"), 0o755)
+            git("add", "."), git("commit", "-m", "x"), git("init", "--bare", "there.git"), git("tag", "v1")
+            git("config", "core.hooksPath", "hooks")
+            open(os.path.join(d, "engine", "b.py"), "w").close()
+            self.assertIn("not the one in this folder", git("push", os.path.join(d, "there.git"), "v1").stderr)
+            os.remove(os.path.join(d, "engine", "b.py"))
+            self.assertIn("asked", git("push", os.path.join(d, "there.git"), "v1").stderr)
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        for name in ("SET", "TIMES", "LIBRARY"):
+            patch = mock.patch.object(library_check, name, os.path.join(self.dir.name, name))
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def measured(self, engine=None, **last):
+        rows = [{"file": f"{n}.mkv", "off": {"credits": 0.0}} for n in range(library_check.ENOUGH)]
+        library_check.save(library_check.TIMES, {"engine": engine or library_check.engine_id(), "rows": rows[1:] + [{"file": "x.mkv", "off": {}, **last}]})
+        with contextlib.redirect_stdout(io.StringIO()):
+            return library_check.measured()
+
+    def test_times(self):
+        self.assertIn("never tried", library_check.measured()[0])
+        self.assertEqual(self.measured(off={"credits": 0.9}), [])
+        self.assertIn("never tried", self.measured(engine="another")[0])
+        self.assertIn("+1.50 s off", self.measured(off={"credits": 1.5})[0])
+        self.assertIn("not found", self.measured(off={"intro_start": None})[0])
+        self.assertIn("could not be read", self.measured(error="damaged")[0])
+        library_check.save(library_check.TIMES, {"engine": library_check.engine_id(), "rows": [{"file": "x.mkv", "off": {}}]})
+        self.assertIn("are needed", library_check.measured()[0])
+
+    def test_names(self):
+        season = os.path.join(self.dir.name, "shows", "Harbor", "Season 05")
+        os.makedirs(season)
+        for name in ("Harbor.S05E01.mkv", *(f"Harbor.P.D.S05E0{n}.mkv" for n in (2, 3, 4))):
+            open(os.path.join(season, name), "w").close()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIn("no library yet", library_check.names()[0])
+            self.assertEqual(library_check.names([os.path.dirname(season)]), [])
+            with mock.patch.object(skipmark, "longer_names", lambda *a: {}):       # as in 0.5.4
+                self.assertEqual([os.path.basename(b) for b in library_check.names()], ["Harbor.S05E01.mkv"])
+                self.assertEqual(library_check.names(accept=True), [])
+                self.assertEqual(library_check.names(), [])
+            self.assertIn("is not there", library_check.names([os.path.join(self.dir.name, "gone")])[0])
 
 
 class FirstCard(unittest.TestCase):
@@ -262,23 +401,45 @@ class DarkScene(unittest.TestCase):
 class SharedCard(unittest.TestCase):
     """The name of the episode or a quotation on black, right after the titles."""
 
-    def read(self, mine, near, before="scene", early=0.0):
-        """mine, near: (what, seconds) from the end of the titles on. what: "black", "scene", or a number for a card.
+    def read(self, mine, near, before="scene", early=0.0, at=100.0):
+        """at: where the titles seem to end. mine, near: (what, seconds) from the end of the titles on. what: "black", "scene", or a number for a card.
         before: what the neighbours show until then. early: seconds by which it all comes sooner there."""
         def frames(path, start, length, fps, w, h, **k):
-            film = [what for what, seconds in [(before, 5 - (0 if path == "x.mkv" else early))] + (mine if path == "x.mkv" else near) for _ in range(int(seconds * fps))]
-            at = int(round((start - 95) * fps))
-            for what in film[at:at + int(length * fps)]:
+            film = [what for what, seconds in [(before, 65 - (0 if path == "x.mkv" else early))] + (mine if path == "x.mkv" else near) for _ in range(int(seconds * fps))]
+            first = int(round((start - 35) * fps))
+            for what in film[first:first + int(length * fps)]:
                 f = np.full((h, w), 120 if what == "scene" else 0, np.uint8)
                 for n in what if isinstance(what, tuple) else [what] if isinstance(what, int) else []:
                     f[40:46, 10 + 30 * n:35 + 30 * n] = 220
                 yield f
         with mock.patch.object(refine.media, "frames", frames):
-            return refine.shared_card("x.mkv", 100.0, [("a.mkv", 0.0), ("b.mkv", 0.0), ("c.mkv", 0.0)])
+            got = refine.shared_card("x.mkv", at, [("a.mkv", 0.0), ("b.mkv", 0.0), ("c.mkv", 0.0)])
+        self.begins = got and got[0]
+        self.title = bool(got and got[2])
+        return got and got[1]
 
     def test_a_quotation_is_read_out_at_its_own_length(self):
         near = [("black", 0.5), (2, 7), ("scene", 40)]
         self.assertAlmostEqual(self.read([("black", 0.5), (1, 16), ("black", 0.5), ("scene", 40)], near), 117.0, delta=0.3)
+
+        self.assertEqual(self.begins, 100.0)
+
+    def test_an_end_inside_the_card_goes_back_to_its_first_letter(self):
+        film = [("black", 0.5), (1, 8), ("black", 0.5), ("scene", 40)]
+        self.assertAlmostEqual(self.read(film, film, at=101.2), 109.0, delta=0.3)
+        self.assertAlmostEqual(self.begins, 100.5, delta=0.1)
+        self.assertAlmostEqual(self.read(film, film, at=105.0), 109.0, delta=0.3)      # far inside, and it stands still
+        self.assertAlmostEqual(self.begins, 100.5, delta=0.3)
+
+    def test_the_last_title_of_the_opening_is_no_card_after_it(self):
+        film = [("black", 0.5), (1, 5), ("black", 0.5), ("scene", 40)]                  # the same words in every episode
+        self.read(film, film, at=105.3)
+        self.assertTrue(self.title)
+        self.read(film, [("black", 0.5), (2, 5), ("black", 0.5), ("scene", 40)], at=105.3)
+        self.assertFalse(self.title)
+        film = [("black", 0.5), (1, 4), (2, 4), ("black", 0.5), ("scene", 40)]          # one title after the other
+        self.read(film, film, at=104.8)
+        self.assertGreaterEqual(self.begins or 104.8, 104.2)                             # not back to the first one
 
     def test_a_title_that_builds_up_letter_by_letter(self):
         mine = [(1, 1.5), ((1, 2), 1), ((0, 1, 2), 3), ("black", 1), ("scene", 40)]
@@ -499,6 +660,18 @@ class ShortTitle(unittest.TestCase):
         self.assertIsNone(find(title, other, other))
         self.assertIsNone(find(title, title, edges=(100.5, 108.0)))      # too short to be worth a button
         self.assertIsNone(find(title, title, edges=None))
+
+    def test_the_name_of_the_episode_after_the_title_can_be_read(self):
+        title = [(100.0, self.clip(("black", 3), (1, 4), ("black", 9)))]
+
+        def find(bare):
+            with mock.patch.multiple(titles, clips=lambda p: title, fade_in=lambda p, t: t, next_card=lambda p, t: 1.0,
+                                     plain_around=lambda p, a, b, cards: (100.0, 121.0) if cards else bare):
+                got = titles.find_title("x", ["a", "b"])
+            return got["end"], got.get("card_end")
+        self.assertEqual(find((100.0, 115.0)), (115.0, 121.0))
+        self.assertEqual(find(None), (121.0, None))                      # it touches the title
+        self.assertEqual(find((100.0, 108.0)), (121.0, None))            # too short to be worth a button
 
 
 class BrokenSound(unittest.TestCase):
@@ -1000,7 +1173,7 @@ class SharedPicture(unittest.TestCase):
         for last, want in ((98.0, 110.0), (90.0, 110.0), (104.0, 104.0)):  # changing names, then a clear cut with the end of the music
             with mock.patch.multiple(skipmark, shared_sound=lambda *a: (60.0 - skipmark.LAG, 110.0 - skipmark.LAG, 7), opening_pairs=lambda *a, **k: [],
                                      same_opening=lambda *a: ["n0.mkv", "n1.mkv"], opening_start=lambda *a: None, opening_last=lambda *a: last,
-                                     own_picture=lambda *a: True, same_moment=lambda *a: False, shared_card=lambda *a: None,
+                                     own_picture=lambda *a: True, same_moment=lambda *a: False, shared_card=lambda *a, **k: None,
                                      opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "cut")):
                 self.assertEqual(skipmark.find_intro("x.mkv", 2600.0, [], others)["end"], want, last)
 
@@ -1157,8 +1330,10 @@ class SharedPicture(unittest.TestCase):
                         or (kind == "short black" and me and 101 <= t < 102) or (kind == "short opening into black" and 100 <= t < 102) or (kind in ("name and date", "name touching date") and 100 <= t < 110):
                     f = np.zeros((h, w), np.uint8)
                     if (kind == "name and date" and (101 <= t < 103 or (me and 103.5 <= t < 106))) \
-                            or (kind == "name touching date" and (101 <= t < 104 or (me and 104 <= t < 106))):
+                            or (kind == "name touching date" and 101 <= t < 104):
                         f[int(h * .5), int(w * (.3 if me else .5)):int(w * (.45 if me else .7))] = 200
+                    if kind == "name touching date" and me and 104 <= t < 106:
+                        f[int(h * .5), int(w * .5):int(w * .7)] = 200
                     if kind in dates and me and dates[kind][0] <= t < dates[kind][1]:
                         f[int(h * .55), int(w * .4):int(w * .55)] = 200
                     yield f
@@ -1181,10 +1356,14 @@ class SharedPicture(unittest.TestCase):
         self.assertAlmostEqual(self.whole_way("date in long black")["end"], 102.0, delta=0.3)
 
     def test_whole_way_a_date_right_after_the_name_of_the_episode_stays(self):
-        self.assertAlmostEqual(self.whole_way("name and date")["end"], 103.5, delta=0.3)
+        got = self.whole_way("name and date")
+        self.assertAlmostEqual(got["end"], 101.0, delta=0.3)             # in front of the name, however small it is
+        self.assertAlmostEqual(got["card_end"], 103.5, delta=0.6)
 
     def test_whole_way_a_date_that_touches_the_name_stays(self):
-        self.assertAlmostEqual(self.whole_way("name touching date")["end"], 104.0, delta=0.4)
+        got = self.whole_way("name touching date")
+        self.assertAlmostEqual(got["end"], 101.0, delta=0.3)
+        self.assertAlmostEqual(got["card_end"], 104.0, delta=0.4)
 
     def test_whole_way_a_short_black_gap_after_the_first_shot(self):
         self.assertAlmostEqual(self.whole_way("short black")["end"], 99.0, delta=0.5)
@@ -1456,6 +1635,22 @@ class Memory(unittest.TestCase):
                     h.do_POST()
                 self.assertEqual(sent, [200])
                 self.assertEqual(seen, [want_args])
+
+
+    def test_server_goes_past_the_card_only_when_asked(self):
+        with tempfile.TemporaryDirectory() as d:
+            video = os.path.join(d, "x.mkv")
+            open(video, "w").close()
+            for more, want in (({}, 100.0), ({"skip_card": False}, 100.0), ({"skip_card": True}, 120.0)):
+                body = server.json.dumps({"path": video, **more}).encode()
+                h, sent = server.Handler.__new__(server.Handler), []
+                h.path, h.headers, h.rfile = "/analyze", {"Content-Length": str(len(body))}, mock.Mock(read=lambda n: body)
+                h.allowed, h.reply = lambda *a: True, lambda c, b, *a: sent.append((c, b["intro"]["end"]))
+                answer = {"intro": {"start": 60.0, "end": 100.0, "card_end": 120.0}, "credits": None, "notes": []}
+                with mock.patch.object(server, "analyze", lambda *a, **k: answer), mock.patch.object(server, "folders", lambda: []), \
+                        mock.patch.multiple(server.Handler, problem=None, last=None, done=0, refused={}):
+                    h.do_POST()
+                self.assertEqual(sent, [(200, want)], more)
 
 
 class EngineControl(unittest.TestCase):
@@ -1869,12 +2064,34 @@ class ExtraSteps(unittest.TestCase):
         with mock.patch.multiple(skipmark, shared_sound=lambda *a: (60.0 - skipmark.LAG, 100.0 - skipmark.LAG, 3),
                                  opening_pairs=lambda *a, **k: [("n0.mkv", 0.0), ("n1.mkv", 0.0)],
                                  same_opening=lambda *a: ["n0.mkv", "n1.mkv"], opening_start=lambda *a: None,
-                                 opening_last=lambda *a: None, shared_card=lambda *a: 105.0,
+                                 opening_last=lambda *a: None, shared_card=lambda *a, **k: (100.0, 105.0, False),
                                  opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "black" if exact else "cut"),
                                  fade_in=fade):
             got = skipmark.find_intro("x.mkv", 2600.0, [], others)
-        self.assertEqual(got["end"], 104.2)
+        self.assertEqual((got["end"], got["card_end"]), (100.0, 104.2))       # stops before the card, and knows where it is over
         fade.assert_called_once_with("x.mkv", 105.0)
+        self.assertEqual(skipmark.past_card({"intro": got})["intro"]["end"], 104.2)
+        self.assertEqual(got["end"], 100.0)                                   # the remembered answer stays as it is
+        for plain in ({"intro": None}, {"intro": {"start": 1.0, "end": 60.0}}):
+            self.assertEqual(skipmark.past_card(plain), plain)
+
+    def cards(self, *answers, start=60.0, fade=lambda p, t: t):
+        """find_intro() with titles from `start` to 100 and these answers of shared_card(), one after the other."""
+        others = [("n%d.mkv" % k, None) for k in range(3)]
+        with mock.patch.multiple(skipmark, shared_sound=lambda *a: (start - skipmark.LAG, 100.0 - skipmark.LAG, 3),
+                                 opening_pairs=lambda *a, **k: [("n0.mkv", 0.0), ("n1.mkv", 0.0)],
+                                 same_opening=lambda *a: ["n0.mkv", "n1.mkv"], opening_start=lambda *a: None, opening_last=lambda *a: None,
+                                 shared_card=mock.Mock(side_effect=answers), fade_in=fade,
+                                 opening_edge=lambda p, t, kind, d, exact=False, pairs=(): (t, "black" if exact else "cut")):
+            got = skipmark.find_intro("x.mkv", 2600.0, [], others)
+        return got["end"], got.get("card_end")
+
+    def test_what_a_card_after_the_opening_can_do_to_its_end(self):
+        self.assertEqual(self.cards((93.0, 105.0, False), start=85.0), (100.0, None))             # nearly nothing would be left of the opening
+        self.assertEqual(self.cards((55.0, 105.0, False)), (100.0, None))
+        self.assertEqual(self.cards((100.0, 105.0, False), fade=lambda p, t: 99.0), (100.0, 105.0))      # never over before it begins
+        self.assertEqual(self.cards((99.0, 104.0, True), None), (104.0, None))                    # the last title of the opening
+        self.assertEqual(self.cards((99.0, 104.0, True), (104.0, 120.0, False)), (104.0, 120.0))  # and a quotation behind it
 
     def test_nothing_to_read(self):
         empty = np.zeros((0, 36, 64), np.uint8)
