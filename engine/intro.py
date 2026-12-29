@@ -49,7 +49,7 @@ def _listen(path, seconds, start):
 
 def fingerprint(path, seconds, start=0):
     st = os.stat(path)
-    key = hashlib.sha1(f"{path}|{st.st_size}|{int(st.st_mtime)}|{int(seconds)}{f"|{int(start)}" if start else ""}".encode()).hexdigest()
+    key = hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}|{int(seconds)}{f"|{int(start)}" if start else ""}".encode()).hexdigest()
     cached = os.path.join(CACHE, key + ".npy")
     try:
         return np.load(cached)
@@ -70,7 +70,11 @@ def fingerprint(path, seconds, start=0):
     try:
         os.makedirs(CACHE, exist_ok=True)
         np.save(part, fp)
-        os.replace(part, cached)
+        now = os.stat(path)
+        if (now.st_size, now.st_mtime_ns) == (st.st_size, st.st_mtime_ns):
+            os.replace(part, cached)
+        else:                                  # replaced while it was read: this may be the sound of either file
+            os.remove(part)
     except OSError:                            # full disk or locked folder: slower, but still an answer
         try:
             os.remove(part)

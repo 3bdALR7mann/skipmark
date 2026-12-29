@@ -26,7 +26,7 @@ from refine import dark_scene, fade_in, opening_edge, same_moment, shared_card
 from shared import FPS as PICS, black_until, equal_frames, opening_last, opening_pairs, opening_start, own_picture, same_opening
 from titles import find_title
 
-VERSION = 45                   # part of the cache key: raise it when results can change
+VERSION = 46                   # part of the cache key: raise it when results can change
 VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv", ".mpg", ".mpeg"}
 EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})(?!\d)|(?<!\d)(\d{1,2})x(\d{2,4})(?!\d)")
 # "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
@@ -34,7 +34,24 @@ EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})(?!\d)|(?<!\d)(\d{1,2})x
 EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|الحلقة|حلقة)([ ._-]*)(\d{1,4})(?!\d|[pi](?:[^a-zA-Z]|$))", re.IGNORECASE)
 SEASON_DIR = re.compile(r"(?:season|s|الموسم|موسم)[ ._-]*(\d{1,2})$", re.IGNORECASE)
 NEIGHBOURS = 7
+RESOLUTION = re.compile(r"\d{3,4}[pi]|[48]k")
 LOCK = threading.Lock()       # one heavy analysis at a time
+
+
+REPLACED = "the file was replaced while it was read, try again"
+
+
+class Replaced(RuntimeError):
+    """The file is not the one that was read any more: the times found belong to the old one."""
+
+
+def stamp(path):
+    """Changes whenever the file is replaced or still being written. None = not there."""
+    try:
+        st = os.stat(path)
+        return st.st_size, st.st_mtime_ns
+    except OSError:
+        return None
 
 
 def _episode_only(name):
@@ -65,6 +82,18 @@ def show_title(path):
     return re.sub(r"[\W_]+", " ", name[:m.start()] if m else name).strip().lower()
 
 
+def plain_title(title):
+    """(show_title() without year and resolution at its end, the year or None). A show may be called "1923"."""
+    words, year = title.split(), None
+    while len(words) > 1:
+        if year is None and re.fullmatch(r"\d{4}", words[-1]) and 1900 <= int(words[-1]) <= 2099:
+            year = int(words[-1])
+        elif not RESOLUTION.fullmatch(words[-1]):
+            break
+        words.pop()
+    return " ".join(words), year
+
+
 def neighbours(path, trouble=None):
     """Closest episodes of the same season, one file per episode: same folder, else sibling folders (one per episode)."""
     me = episode_key(path)
@@ -72,7 +101,8 @@ def neighbours(path, trouble=None):
         return []
     folder = os.path.dirname(os.path.abspath(path))
 
-    def scan(folders, fits=lambda other: True):
+    def scan(folders, fits=lambda other: True, own=False):
+        """{number: file}. own: the number of this episode too."""
         best = {}
         for d in folders:
             try:
@@ -84,16 +114,33 @@ def neighbours(path, trouble=None):
             for name in names:
                 if os.path.splitext(name)[1].lower() in VIDEO:
                     key = episode_key(os.path.join(d, name))
-                    if key and key[0] == me[0] and key[1] != me[1] and fits(show_title(name)):
+                    if key and key[0] == me[0] and (own or key[1] != me[1]) and fits(show_title(name)):
                         best.setdefault(key[1], os.path.join(d, name))
         return best
 
-    mine = show_title(path)                   # several shows in one folder: take this one ("Show" and "Show 1999" are the same)
-    best = scan([folder], lambda other: other.startswith(mine) or mine.startswith(other))
+    mine = show_title(path)                   # several shows in one folder: take this one, "Dark" without "Dark Matter"
+    name, year = plain_title(mine)
+
+    def same(other):                          # "Ep01.mkv" says nothing about the show
+        return not mine or not other or plain_title(other) == (name, year)
+
+    years = set()                             # of all the files with this name
+
+    def undated(other):                       # one of the two has no year: "Show" and "Show 1999"
+        theirs = plain_title(other)
+        if theirs[0] == name and theirs[1]:
+            years.add(theirs[1])
+        return not same(other) and theirs[0] == name and None in (year, theirs[1])
+    best = {**scan([folder], same), **scan([folder], lambda other: other == mine)}
+    alike = scan([folder], undated, own=True)
+    # The same number twice, or "Show 1999" and "Show 2003": several shows, and nobody knows whose the file without a year is.
+    several = len(years) > 1 or bool(alike.keys() & {me[1], *best})
+    if not several:
+        best = {**alike, **best}
     if len(best) < 2:
         try:
             titles = [show_title(n) for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in VIDEO]
-            if len(set(titles)) == len(titles):   # no title comes twice: the words before the number name the episode, not the show
+            if len(set(titles)) == len(titles) and not several:   # no title comes twice: the words before the number name the episode, not the show
                 best = scan([folder])
             up = os.path.dirname(folder)
             # Only when this folder holds a single episode, so unrelated shows are never mixed in.
@@ -278,13 +325,9 @@ def find_opening(path, dur, a, heads, films, report):
 
 
 def cache_file(path, near, refine=False, part="", audio=True):
-    def stamp(f):                         # a neighbour that was replaced or finished downloading asks for a new answer
-        try:
-            st = os.stat(f)
-            return f"{f}|{st.st_size}|{st.st_mtime_ns}"
-        except OSError:
-            return f
-    key = "|".join([f"{VERSION}{'r' if refine else ''}{'' if audio else 'n'}{part}"] + [stamp(f) for f in [os.path.abspath(path)] + near])
+    def named(f):                         # a neighbour that was replaced or finished downloading asks for a new answer
+        return "|".join(map(str, (f, *(stamp(f) or ()))))
+    key = "|".join([f"{VERSION}{'r' if refine else ''}{'' if audio else 'n'}{part}"] + [named(f) for f in [os.path.abspath(path)] + near])
     return os.path.join(CACHE, "result-" + hashlib.sha1(key.encode()).hexdigest() + ".json")
 
 
@@ -304,7 +347,8 @@ def remembered(names):
 
 
 def analyze(path, force=False, credits=True, refine=False, intros=True, audio=True):
-    """refine: move the credits start to the first card instead of keeping the Plex-style answer."""
+    """refine: move the credits start to the first card instead of keeping the Plex-style answer.
+    Raises Replaced when the file changed while it was read."""
     path = os.path.abspath(path)
     ends = refine and credits                 # the closing music is wanted
     trouble = []
@@ -332,7 +376,13 @@ def analyze(path, force=False, credits=True, refine=False, intros=True, audio=Tr
         answer = None if force else remembered((full, store))
         if answer:
             return answer
-        dur = duration_of(path)
+        read = stamp(path)
+        try:
+            dur = duration_of(path)
+        except Exception as exc:
+            if stamp(path) != read:
+                raise Replaced(REPLACED) from exc
+            raise
         notes, sure, has_audio = list(trouble), not trouble, audio
         compared = tuple(part for part, wanted in (("intro", intros), ("credits", ends)) if wanted)     # these need the neighbours
         shaky = set(compared if trouble else ())       # parts of the answer that a passing fault may have cost
@@ -391,6 +441,8 @@ def analyze(path, force=False, credits=True, refine=False, intros=True, audio=Tr
                     intro = opening.result()
                 except Exception as exc:
                     report(exc, part="intro")
+        if stamp(path) != read:                            # also explains a failure on the way
+            raise Replaced(REPLACED)
         if broken:                                         # an opening that was found is still worth an answer
             if intro is None:
                 raise broken
