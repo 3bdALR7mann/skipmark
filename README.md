@@ -52,7 +52,7 @@
 
 1. من قائمة إدارة الخادم، تحت **متقدم**، افتح **SkipMark**. أول سطر يقول لك إذا المحرك جاهز.
 2. من **اختر المسلسل** حدد مسلسل واحد للتجربة. شغّل **احفظ العلامات في Emby** و**ابدأ الفحص أول ما أحفظ**، واضغط **حفظ**. العلامات الموجودة ما تتبدل إلا إذا شغّلت الاستبدال.
-3. إذا عجبتك النتيجة، حوّل **اختر المسلسل** على **كل المكتبة** واحفظ. وبعدها يشتغل لحاله كل يوم الساعة 4 الفجر.
+3. إذا عجبتك النتيجة، حوّل **اختر المسلسل** على **كل المكتبة** واحفظ. وبعدها أي حلقات جديدة (أو أفلام إذا مفعّلة) تنضاف للمكتبة، يفحص SkipMark مواسمها الجديدة لحاله بعد دقيقتين من اكتمال الإضافة وفحص المكتبة (لما يكون حفظ العلامات شغّال)، ويشتغل أيضًا كل يوم الساعة 4 الفجر.
 
 ![إعدادات SkipMark في Emby](docs/images/emby-settings.png)
 
@@ -64,6 +64,7 @@
 | احفظ العلامات في Emby | Save the markers in Emby | مطفي = تجربة، ما يحفظ العلامات في Emby ويكتب الأوقات في سجل الخادم |
 | استبدل العلامات الموجودة | Replace markers that are already there | مطفي = يعبّي الناقص بس. شغّال = إذا علامة وحدة بالفيديو ناقصة أو تبعد عن نتيجته نص ثانية أو أكثر، يستبدل علامات هالفيديو، وياخذ نسخة من القديم قبلها |
 | ابدأ الفحص أول ما أحفظ | Start as soon as I save | لهالمرة بس |
+| افحص تلقائيًا عند إضافة فيديوهات جديدة | Scan automatically when new videos arrive | شغّال = يفحص المواسم الجديدة (والأفلام إذا مفعّلة) لحاله بعد دقيقتين من اكتمال الإضافة وفحص المكتبة (لما يكون حفظ العلامات شغّال). مطفي = يشتغل على الجدول بس |
 | عنوان المحرك | Engine address | لا تغيّره إلا إذا Emby في Docker |
 
 الصفحة تطلع بالعربي إذا لغة خادم Emby عربي، وغيرها بالإنجليزي.
@@ -224,7 +225,7 @@ dotnet build jellyfin -c Release -o out/jellyfin
 mkdir -p out/plugins && cp out/emby/SkipMark.Emby.dll out/jellyfin/SkipMark.Jellyfin.dll out/plugins/
 python -m unittest discover -s tests -p "test_units.py"
 python tests/make_demo.py demo          # the invented season used in the pictures
-python installer/build.py --version 0.5.2 --plugins out/plugins   # Windows only, both DLLs in out/plugins
+python installer/build.py --version 0.5.3 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 ```
 
 <div dir="rtl">
