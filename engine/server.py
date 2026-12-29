@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import media
 import plex_credits
-from skipmark import VERSION, VIDEO, analyze
+from skipmark import VERSION, VIDEO, Replaced, analyze, stamp
 
 HOME = os.path.dirname(os.path.abspath(__file__))
 HOSTS = {"127.0.0.1", "localhost", "host.docker.internal"}
@@ -178,20 +178,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(503, {"error": PROBLEMS["missing"]})
         audio = self.problem != "no chromaprint"
         try:
-            st = os.stat(path)
-            this = st.st_size, st.st_mtime_ns         # a file that was replaced is another one
             found = analyze(path, bool(req.get("force")), refine=self.refine, intros=intros, credits=credits, audio=audio)
             for note in found["notes"]:
                 print(f"note: {os.path.basename(path)}: {note}", file=sys.stderr, flush=True)
             # Jellyfin keeps what it gets and does not ask again, so half an answer is an error. Only once: a fault that stays must not
             # hold back the marker that was found.
-            now = os.stat(path)
-            if found.get("failed") and (now.st_size, now.st_mtime_ns) != this:
-                return self.reply(500, {"error": "the file was replaced while it was read, try again"})
-            error = None
+            error, this = None, stamp(path)   # a file that was replaced is another one
             with STATE:
                 Handler.done += 1
-                if found.get("failed") and Handler.refused.get(path) != this:
+                if found.get("failed") and (this is None or Handler.refused.get(path) != this):
                     while len(Handler.refused) >= REFUSED_LIMIT:
                         del Handler.refused[next(iter(Handler.refused))]
                     Handler.refused[path] = this
@@ -204,6 +199,9 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, found)
         except (BrokenPipeError, ConnectionResetError):
             pass                              # client gave up; the result is cached for its next try
+        except Replaced as exc:               # the times of the old file must not be written for the new one
+            print(f"note: {os.path.basename(path)}: {exc}", file=sys.stderr, flush=True)
+            self.reply(500, {"error": str(exc)})
         except Exception as exc:
             traceback.print_exc()
             self.reply(500, {"error": str(exc)[:300]})

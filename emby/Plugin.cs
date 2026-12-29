@@ -232,8 +232,9 @@ namespace SkipMark.Emby
             base.OnOptionsSaved(o);
             if (!start) return;
             start = false;
-            DetectTask.ClearAuto();
-            Host.Resolve<ITaskManager>().CancelIfRunningAndQueue<DetectTask>();   // a scan that already runs still has the old choices
+            var tasks = Host.Resolve<ITaskManager>();       // a scan that already runs still has the old choices
+            tasks.CancelIfRunning<AutoDetectTask>();
+            tasks.CancelIfRunningAndQueue<DetectTask>();
         }
 
         private StatusItem EngineState(string url)
@@ -396,41 +397,73 @@ namespace SkipMark.Emby
         public long[] SeasonIds { get; }
         public long[] EpisodeIds { get; }
         public long[] MovieIds { get; }
-        public DateTime CreatedUtc { get; }
 
         public AutoScope(long[] seasonIds, long[] episodeIds, long[] movieIds)
         {
             SeasonIds = seasonIds;
             EpisodeIds = episodeIds;
             MovieIds = movieIds;
-            CreatedUtc = DateTime.UtcNow;
         }
     }
 
-    public class DetectTask : IScheduledTask
+    /// <summary>The engine went away, which says nothing about the video that was asked for.</summary>
+    internal sealed class EngineGoneException : Exception
     {
-        private static readonly object AutoGate = new object();
-        private static AutoScope pendingAuto;
+        public EngineGoneException(string message, Exception inner = null) : base(message, inner) { }
+    }
 
-        internal static void SetAuto(AutoScope scope)
-        {
-            lock (AutoGate) pendingAuto = scope;
-        }
+    /// <summary>The engine could not finish this video now, for example because the file was still being copied.</summary>
+    internal sealed class TryAgainException : Exception
+    {
+        public TryAgainException(string message, Exception inner = null) : base(message, inner) { }
+    }
 
-        internal static void ClearAuto()
-        {
-            lock (AutoGate) pendingAuto = null;
-        }
+    /// <summary>The scan of the whole library or of the chosen series: every night, or started by hand.</summary>
+    public sealed class DetectTask : ScanTask
+    {
+        public const string Id = "SkipMarkDetect";
 
-        private static AutoScope TakeAuto()
+        public DetectTask(ILibraryManager library, IItemRepository repository, IJsonSerializer json, IApplicationPaths paths, ILogManager logs)
+            : base(library, repository, json, paths, logs) { }
+
+        public override string Name => Say.It("SkipMark: detect intros and credits", "SkipMark: اكتشف المقدمات والتتر");
+        public override string Key => Id;
+        public override string Description => Say.It("Analyses videos that have no markers yet.", "يفحص الفيديوهات اللي ما لها علامات.");
+
+        public override IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
         {
-            lock (AutoGate)
+            yield return new TaskTriggerInfo
             {
-                var scope = pendingAuto;
-                pendingAuto = null;
-                return scope != null && DateTime.UtcNow - scope.CreatedUtc < TimeSpan.FromMinutes(2) ? scope : null;
-            }
+                Type = TaskTriggerInfo.TriggerDaily,
+                TimeOfDayTicks = TimeSpan.FromHours(4).Ticks
+            };
         }
+
+        public override Task Execute(CancellationToken cancel, IProgress<double> progress) => Run(null, false, cancel, progress);
+    }
+
+    /// <summary>The scan of what NewMediaWatcher collected. A task of its own, so a scan started by hand can never end up with this short list.</summary>
+    public sealed class AutoDetectTask : ScanTask
+    {
+        public const string Id = "SkipMarkDetectNew";
+
+        public AutoDetectTask(ILibraryManager library, IItemRepository repository, IJsonSerializer json, IApplicationPaths paths, ILogManager logs)
+            : base(library, repository, json, paths, logs) { }
+
+        public override string Name => Say.It("SkipMark: newly added videos", "SkipMark: الفيديوهات الجديدة");
+        public override string Key => Id;
+        public override string Description => Say.It("Starts by itself after new videos arrive. Looks only at those.", "يشتغل لحاله بعد ما توصل فيديوهات جديدة، ويفحصها هي بس.");
+
+        public override IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => Array.Empty<TaskTriggerInfo>();
+
+        public override Task Execute(CancellationToken cancel, IProgress<double> progress) => Run(NewMediaWatcher.Instance, true, cancel, progress);
+    }
+
+    public abstract class ScanTask : IScheduledTask
+    {
+        internal static TimeSpan EngineWait = TimeSpan.FromSeconds(60);
+        internal static TimeSpan SecondTry = TimeSpan.FromSeconds(30);
+        private static readonly SemaphoreSlim OneScan = new SemaphoreSlim(1, 1);
 
         private readonly ILibraryManager library;
         private readonly IItemRepository repository;
@@ -438,7 +471,7 @@ namespace SkipMark.Emby
         private readonly IApplicationPaths paths;
         private readonly ILogger log;
 
-        public DetectTask(ILibraryManager library, IItemRepository repository, IJsonSerializer json,
+        protected ScanTask(ILibraryManager library, IItemRepository repository, IJsonSerializer json,
             IApplicationPaths paths, ILogManager logs)
         {
             this.library = library;
@@ -448,31 +481,51 @@ namespace SkipMark.Emby
             log = logs.GetLogger("SkipMark");
         }
 
-        public string Name => Say.It("SkipMark: detect intros and credits", "SkipMark: اكتشف المقدمات والتتر");
-        public string Key => "SkipMarkDetect";
-        public string Description => Say.It("Analyses videos that have no markers yet.", "يفحص الفيديوهات اللي ما لها علامات.");
+        public abstract string Name { get; }
+        public abstract string Key { get; }
+        public abstract string Description { get; }
         public string Category => "SkipMark";
 
-        public IEnumerable<TaskTriggerInfo> GetDefaultTriggers()
+        public abstract IEnumerable<TaskTriggerInfo> GetDefaultTriggers();
+
+        public abstract Task Execute(CancellationToken cancel, IProgress<double> progress);
+
+        /// <summary>onlyNew: just the list that news has collected, instead of everything the settings allow.</summary>
+        internal async Task Run(NewMediaWatcher news, bool onlyNew, CancellationToken cancel, IProgress<double> progress)
         {
-            yield return new TaskTriggerInfo
+            await OneScan.WaitAsync(cancel).ConfigureAwait(false);      // the two tasks take turns
+            try
             {
-                Type = TaskTriggerInfo.TriggerDaily,
-                TimeOfDayTicks = TimeSpan.FromHours(4).Ticks
-            };
+                var scope = onlyNew ? news?.TakePending() : null;
+                if (onlyNew && scope == null) return;                    // nothing new, for example when started by hand
+                try
+                {
+                    await Report(scope, cancel, progress).ConfigureAwait(false);
+                }
+                catch (EngineGoneException) when (scope != null)
+                {
+                    news.GiveBack(scope);
+                    throw;
+                }
+            }
+            finally
+            {
+                OneScan.Release();
+            }
         }
 
-        public async Task Execute(CancellationToken cancel, IProgress<double> progress)
+        private async Task Report(AutoScope scope, CancellationToken cancel, IProgress<double> progress)
         {
             var o = Plugin.Instance.Current;
             var run = new Summary { trial = !o.WriteMarkers };
             try
             {
-                await Scan(o, run, cancel, progress).ConfigureAwait(false);
+                await Scan(o, scope, run, cancel, progress).ConfigureAwait(false);
             }
             catch (Exception) when (cancel.IsCancellationRequested)
             {
                 run.cancelled = true;
+                cancel.ThrowIfCancellationRequested();      // Emby must see it as stopped, whatever broke off at that moment
                 throw;
             }
             catch (Exception e)
@@ -493,9 +546,8 @@ namespace SkipMark.Emby
             }
         }
 
-        private async Task Scan(Options o, Summary run, CancellationToken cancel, IProgress<double> progress)
+        private async Task Scan(Options o, AutoScope scope, Summary run, CancellationToken cancel, IProgress<double> progress)
         {
-            var scope = TakeAuto();
             var url = o.Url();
             await CheckEngine(url, cancel).ConfigureAwait(false);   // not usable: fail the task visibly, touch nothing
 
@@ -527,6 +579,7 @@ namespace SkipMark.Emby
             }
 
             int unreachable = 0, answered = 0;
+            var again = new List<BaseItem>();
             for (var n = 0; n < items.Count; n++)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -535,44 +588,31 @@ namespace SkipMark.Emby
                 try
                 {
                     run.videos++;
-                    var now = repository.GetChapters(item);
-                    var wantIntro = o.Intros && item is MediaBrowser.Controller.Entities.TV.Episode && (o.ReplaceExisting || !HasIntro(now));
-                    var wantCredits = o.Credits && (o.ReplaceExisting || !HasCredits(now));
-                    if (!wantIntro && !wantCredits)
-                    {
-                        run.fine++;
-                        continue;
-                    }
-
-                    var found = await Ask(url, item.Path, wantIntro, wantCredits, cancel).ConfigureAwait(false);
-                    cancel.ThrowIfCancellationRequested();
+                    if (!await One(item, o, run, url, cancel).ConfigureAwait(false)) continue;
                     unreachable = 0;
                     answered++;
-                    var intro = wantIntro ? found.intro : null;
-                    var credits = wantCredits ? found.credits : null;
-                    if (intro == null && credits == null) run.nothing++;
-                    else
-                    {
-                        var applied = Apply(item, intro, credits, o);
-                        if (applied == true) run.marked++;
-                        else if (applied == false) run.fine++;
-                        else run.nothing++;
-                    }
                 }
-                catch (OperationCanceledException) when (cancel.IsCancellationRequested)
+                catch (Exception) when (cancel.IsCancellationRequested)      // whatever the broken connection looks like
                 {
+                    throw;
+                }
+                catch (EngineGoneException e)        // stop instead of failing the whole library
+                {
+                    run.failed++;
+                    log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
                     throw;
                 }
                 catch (HttpRequestException e)
                 {
                     run.failed++;
                     log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
-                    if (++unreachable >= 3) throw;   // the engine went away: stop instead of failing the whole library
+                    if (++unreachable >= 3) throw new EngineGoneException(e.Message, e);
                 }
                 catch (Exception e)
                 {
                     run.failed++;
                     unreachable = 0;
+                    if (e is TryAgainException) again.Add(item);
                     log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
                     // Nothing works, for example because the engine cannot see the media folders: say so instead of failing thousands of files.
                     if (answered == 0 && run.failed >= 20)
@@ -580,9 +620,52 @@ namespace SkipMark.Emby
                 }
             }
 
+            if (again.Count > 0)
+            {
+                log.Info("SkipMark: once more for {0} videos that could not be finished", again.Count);
+                await Task.Delay(SecondTry, cancel).ConfigureAwait(false);
+            }
+            foreach (var item in again)
+            {
+                cancel.ThrowIfCancellationRequested();
+                try
+                {
+                    await One(item, o, run, url, cancel).ConfigureAwait(false);
+                    run.failed--;
+                }
+                catch (Exception e) when (!cancel.IsCancellationRequested)
+                {
+                    log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
+                    if (e is EngineGoneException) throw;
+                }
+            }
+
             progress.Report(100);
             log.Info("SkipMark: finished. items={0} {1}={2} failed={3}", items.Count,
                 o.WriteMarkers ? "written" : "would-write", run.marked, run.failed);
+        }
+
+        /// <summary>One video from the question to the markers. False = it has all of them, so the engine was not asked.</summary>
+        private async Task<bool> One(BaseItem item, Options o, Summary run, string url, CancellationToken cancel)
+        {
+            var now = repository.GetChapters(item);
+            var wantIntro = o.Intros && item is Episode && (o.ReplaceExisting || !HasIntro(now));
+            var wantCredits = o.Credits && (o.ReplaceExisting || !HasCredits(now));
+            if (!wantIntro && !wantCredits)
+            {
+                run.fine++;
+                return false;
+            }
+
+            var found = await Ask(url, item.Path, wantIntro, wantCredits, cancel).ConfigureAwait(false);
+            cancel.ThrowIfCancellationRequested();
+            var intro = wantIntro ? found.intro : null;
+            var credits = wantCredits ? found.credits : null;
+            var applied = intro == null && credits == null ? null : Apply(item, intro, credits, o);
+            if (applied == true) run.marked++;
+            else if (applied == false) run.fine++;
+            else run.nothing++;
+            return true;
         }
 
         private List<BaseItem> ScopedItems(Options o, AutoScope scope)
@@ -613,18 +696,58 @@ namespace SkipMark.Emby
             var health = await EngineLink.Check(url, json, cancel, log).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
             if (health == null)
-                throw new InvalidOperationException(Say.It("The SkipMark engine does not answer at " + url + ". Start SkipMark on that computer, then run this task again.",
+                throw new EngineGoneException(Say.It("The SkipMark engine does not answer at " + url + ". Start SkipMark on that computer, then run this task again.",
                     "محرك SkipMark ما يرد على " + url + ". شغّل SkipMark على ذاك الجهاز، وأعد المهمة."));
             if (health.blocked)
-                throw new InvalidOperationException("SkipMark: " + health.Why());
+                throw new EngineGoneException("SkipMark: " + health.Why());
         }
 
+        /// <summary>A connection that breaks off is no answer: ask again as soon as the engine is there, three times in all.</summary>
         private async Task<Result> Ask(string url, string path, bool intros, bool credits, CancellationToken cancel)
+        {
+            for (var n = 1; ; n++)
+            {
+                try
+                {
+                    return await AskOnce(url, path, intros, credits, cancel).ConfigureAwait(false);
+                }
+                catch (HttpRequestException e) when (n < 3 && !cancel.IsCancellationRequested)
+                {
+                    log.Warn("SkipMark: {0}: {1} Asking again.", path, e.Message);
+                    if (!await EngineBack(url, cancel).ConfigureAwait(false)) throw new EngineGoneException(e.Message, e);
+                }
+                catch (OperationCanceledException e) when (!cancel.IsCancellationRequested)
+                {
+                    throw new TryAgainException("the engine took too long", e);      // it goes on and keeps the answer for the next question
+                }
+            }
+        }
+
+        private async Task<bool> EngineBack(string url, CancellationToken cancel)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            do
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), cancel).ConfigureAwait(false);
+                using (var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel))
+                {
+                    limit.CancelAfter(TimeSpan.FromSeconds(5));
+                    var health = await EngineLink.Check(url, json, limit.Token).ConfigureAwait(false);
+                    if (health != null) return !health.blocked;
+                }
+                cancel.ThrowIfCancellationRequested();
+            }
+            while (clock.Elapsed < EngineWait);
+            return false;
+        }
+
+        private async Task<Result> AskOnce(string url, string path, bool intros, bool credits, CancellationToken cancel)
         {
             using (var body = new StringContent(json.SerializeToString(new Request { path = path, intros = intros, credits = credits }), Encoding.UTF8, "application/json"))
             using (var r = await EngineLink.Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false))
             {
                 var text = await r.Content.ReadAsStringAsync().ConfigureAwait(false);
+                if ((int)r.StatusCode == 500) throw new TryAgainException("500 " + text);
                 if (!r.IsSuccessStatusCode) throw new InvalidOperationException((int)r.StatusCode + " " + text);
                 return json.DeserializeFromString<Result>(text);
             }
@@ -699,12 +822,15 @@ namespace SkipMark.Emby
         }
     }
 
-    /// <summary>Watches for newly added episodes/movies and queues a scoped DetectTask after a quiet window.</summary>
+    /// <summary>Collects newly added episodes and movies and starts AutoDetectTask after a quiet window. The list stays here until that task takes it.</summary>
     public sealed class NewMediaWatcher : IServerEntryPoint
     {
         internal static TimeSpan Debounce = TimeSpan.FromMinutes(2);
         internal static TimeSpan WaitScan = TimeSpan.FromMinutes(1);
         internal static TimeSpan AfterRun = TimeSpan.FromSeconds(15);
+        internal static TimeSpan EngineRetry = TimeSpan.FromMinutes(2);
+
+        internal static NewMediaWatcher Instance { get; private set; }
 
         private readonly ILibraryManager library;
         private readonly ITaskManager tasks;
@@ -716,6 +842,8 @@ namespace SkipMark.Emby
         private readonly HashSet<long> pendingMovies = new HashSet<long>();
         private Timer timer;
         private bool waitForFinish;
+        private bool toldEngineOff;
+        private int givenBack;
         private bool disposed;
 
         public NewMediaWatcher(ILibraryManager library, ITaskManager tasks, IJsonSerializer json, ILogManager logs)
@@ -728,6 +856,7 @@ namespace SkipMark.Emby
 
         public void Run()
         {
+            Instance = this;
             library.ItemAdded += OnItemAdded;
             tasks.TaskCompleted += OnTaskCompleted;
         }
@@ -776,6 +905,11 @@ namespace SkipMark.Emby
                 lock (gate)
                 {
                     if (disposed) return;
+                    if (pendingSeasons.Count == 0 && pendingEpisodes.Count == 0 && pendingMovies.Count == 0)
+                    {
+                        givenBack = 0;              // a new list: what happened to an older one does not count
+                        toldEngineOff = false;
+                    }
                     if (item is Movie) pendingMovies.Add(item.InternalId);
                     else if (item is Episode ep && ep.SeriesId > 0 && ep.ParentId > 0) pendingSeasons.Add(ep.ParentId);
                     else pendingEpisodes.Add(item.InternalId);
@@ -790,13 +924,17 @@ namespace SkipMark.Emby
 
         private void OnTaskCompleted(object sender, TaskCompletionEventArgs e)
         {
-            if (e?.Task?.ScheduledTask?.Key != "SkipMarkDetect") return;
+            if (!IsOurs(e?.Task)) return;
+            var status = e.Result?.Status;
+            var auto = e.Task.ScheduledTask.Key == AutoDetectTask.Id;
             bool rerun;
             lock (gate)
             {
+                if (status == TaskCompletionStatus.Completed && auto) givenBack = 0;
                 var wasWaiting = waitForFinish;
                 waitForFinish = false;
-                rerun = !disposed && wasWaiting && e.Result?.Status == TaskCompletionStatus.Completed;
+                // Stopping the long scan of the library says nothing about the new videos; stopping their own scan does.
+                rerun = !disposed && wasWaiting && (!auto || status == TaskCompletionStatus.Completed || status == TaskCompletionStatus.Failed);
                 if (wasWaiting && !rerun)
                 {
                     pendingSeasons.Clear();
@@ -804,7 +942,7 @@ namespace SkipMark.Emby
                     pendingMovies.Clear();
                 }
             }
-            if (rerun) Arm(AfterRun);
+            if (rerun) Arm(status == TaskCompletionStatus.Completed ? AfterRun : EngineRetry);
         }
 
         private void Arm(TimeSpan delay)
@@ -819,7 +957,9 @@ namespace SkipMark.Emby
         }
 
         private bool IsDetectRunning() =>
-            tasks.ScheduledTasks.Any(t => t?.ScheduledTask?.Key == "SkipMarkDetect" && t.State != TaskState.Idle);
+            tasks.ScheduledTasks.Any(t => IsOurs(t) && t.State != TaskState.Idle);
+
+        private static bool IsOurs(IScheduledTaskWorker t) => t?.ScheduledTask?.Key == DetectTask.Id || t?.ScheduledTask?.Key == AutoDetectTask.Id;
 
         private bool WaitIfBusy()
         {
@@ -851,7 +991,26 @@ namespace SkipMark.Emby
             }
         }
 
-        private AutoScope TakePending()
+        /// <summary>The engine went away during the scan. A video that ends the engine every time must not keep this going for ever.</summary>
+        internal void GiveBack(AutoScope scope)
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                if (++givenBack > 3)
+                {
+                    givenBack = 0;
+                    log.Warn("SkipMark: {0}", "the engine went away again and again, the new videos wait for the next schedule");
+                    return;
+                }
+                pendingSeasons.UnionWith(scope.SeasonIds);
+                pendingEpisodes.UnionWith(scope.EpisodeIds);
+                pendingMovies.UnionWith(scope.MovieIds);
+            }
+            Arm(EngineRetry);
+        }
+
+        internal AutoScope TakePending()
         {
             lock (gate)
             {
@@ -887,12 +1046,14 @@ namespace SkipMark.Emby
                 }).GetAwaiter().GetResult();
                 if (health == null || health.blocked)
                 {
-                    TakePending();
-                    log.Warn("SkipMark: {0}", "new videos arrived, but the engine is not ready; skipping auto-scan until the next schedule");
+                    if (!toldEngineOff) log.Warn("SkipMark: {0}", "new videos arrived, but the engine is not ready; they are scanned as soon as it is");
+                    toldEngineOff = true;
+                    Arm(EngineRetry);
                     return;
                 }
+                toldEngineOff = false;
 
-                // Re-check after the network call so a scan that started meanwhile is never hijacked.
+                // Re-check after the network call: the settings may have changed, or a scan may have started meanwhile.
                 o = plugin.Current;
                 if (!o.ScanOnNewMedia || !o.WriteMarkers || (!o.Intros && !o.Credits))
                 {
@@ -901,11 +1062,8 @@ namespace SkipMark.Emby
                 }
                 if (WaitIfBusy()) return;
 
-                var scope = TakePending();
-                if (scope == null) return;
                 log.Info("SkipMark: {0}", "new videos arrived, queueing scan for newly added items");
-                DetectTask.SetAuto(scope);
-                tasks.QueueIfNotRunning<DetectTask>();
+                tasks.QueueIfNotRunning<AutoDetectTask>();
             }
             catch (Exception ex)
             {

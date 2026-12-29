@@ -112,6 +112,9 @@ public record Result(Segment? Intro, Segment? Credits);
 public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider> log) : IMediaSegmentProvider
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
+    private static readonly TimeSpan EngineWait = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan NoWait = TimeSpan.FromMinutes(5);
+    private static long noWaitUntil;                  // waited for in vain: the rest of the library must not wait as long, one by one
 
     public string Name => "SkipMark";
 
@@ -181,21 +184,63 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
         return list;
     }
 
-    private static async Task<HttpResponseMessage> Send(string url, HttpContent body, CancellationToken cancel)
+    private async Task<HttpResponseMessage> Send(string url, HttpContent body, CancellationToken cancel)
     {
         if (!PluginConfiguration.ValidUrl(url))
         {
             throw new HttpRequestException($"The SkipMark engine address is not valid: {url}");
         }
 
-        try
+        // A connection that breaks off is no answer: ask again as soon as the engine is there, three times in all.
+        for (var n = 1; ; n++)
         {
-            return await Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false);
+            try
+            {
+                var reply = await Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false);
+                Volatile.Write(ref noWaitUntil, 0);
+                return reply;
+            }
+            catch (HttpRequestException e) when (!cancel.IsCancellationRequested)
+            {
+                if (n < 3 && Environment.TickCount64 >= Volatile.Read(ref noWaitUntil))
+                {
+                    log.LogWarning("SkipMark: {Reason} Asking again.", e.Message);
+                    if (await EngineBack(url, cancel).ConfigureAwait(false))
+                    {
+                        continue;
+                    }
+
+                    Volatile.Write(ref noWaitUntil, Environment.TickCount64 + (long)NoWait.TotalMilliseconds);
+                }
+
+                throw new HttpRequestException($"The SkipMark engine does not answer at {url}. Start SkipMark on that computer, then run the scan again.", e);
+            }
         }
-        catch (HttpRequestException e)
+    }
+
+    private static async Task<bool> EngineBack(string url, CancellationToken cancel)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        do
         {
-            throw new HttpRequestException($"The SkipMark engine does not answer at {url}. Start SkipMark on that computer, then run the scan again.", e);
+            await Task.Delay(TimeSpan.FromSeconds(2), cancel).ConfigureAwait(false);
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+            limit.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                var health = await Http.GetFromJsonAsync<EngineStatus>(url + "/health", limit.Token).ConfigureAwait(false);
+                if (health is { Ok: true })
+                {
+                    return !health.Blocked;
+                }
+            }
+            catch (Exception e) when (e is HttpRequestException or JsonException || (e is OperationCanceledException && !cancel.IsCancellationRequested))
+            {
+                cancel.ThrowIfCancellationRequested();
+            }
         }
+        while (clock.Elapsed < EngineWait);
+        return false;
     }
 
     private static MediaSegmentDto Make(Guid item, MediaSegmentType type, Segment s) => new()

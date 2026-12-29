@@ -70,6 +70,69 @@ class Names(unittest.TestCase):
             self.assertEqual(near("B1/Ep01.mkv"), [])
             self.assertEqual(near("C/x1/Good.S01E01.mkv"), ["C/x2/Good.S01E02.mkv", "C/x3/Good.S01E03.mkv"])
 
+    def test_shows_with_alike_names_in_one_folder(self):
+        def near(me, *names):
+            with tempfile.TemporaryDirectory() as d:
+                for name in (me, *names):
+                    open(os.path.join(d, name), "w").close()
+                return [os.path.basename(x) for x in skipmark.neighbours(os.path.join(d, me))]
+        dark = [f"Dark.S01E0{n}.mkv" for n in (1, 2, 3)]
+        matter = [f"Dark.Matter.S01E0{n}.mkv" for n in (1, 2, 3, 4)]
+        self.assertEqual(near(*dark, *matter), dark[1:])
+        self.assertEqual(near(*matter, *dark), matter[1:])
+        self.assertEqual(near("Show.S01E01.mkv", "Show.1999.S01E02.mkv", "Show 1080p S01E03.mkv"), ["Show.1999.S01E02.mkv", "Show 1080p S01E03.mkv"])
+        self.assertEqual(near("Show.2005.S01E01.mkv", "Show.S01E02.mkv", "Show.S01E03.mkv"), ["Show.S01E02.mkv", "Show.S01E03.mkv"])
+        old = [f"Show.S01E0{n}.mkv" for n in (1, 2, 3)]                   # both seasons are there: two shows
+        self.assertEqual(near(*old, *(f"Show.1999.S01E0{n}.mkv" for n in (2, 3, 4))), old[1:])
+        self.assertEqual(near(*old[:2], *(f"Show.1999.S01E0{n}.mkv" for n in (1, 2, 3))), old[1:2])     # also when few are there
+        self.assertEqual(near(*old, "Show.1999.S01E01.mkv", "Show.1999.S01E04.mkv"), old[1:])           # or only this number comes twice
+        self.assertEqual(near("Show.1978.S01E01.mkv", "Show.2003.S01E02.mkv", "Show.2003.S01E03.mkv"), [])
+        self.assertEqual(near("Space.1999.1975.S01E01.mkv", "Space.1999.2020.S01E02.mkv", "Space.1999.2020.S01E03.mkv"), [])
+        mixed = ["Show.720p.S01E01.mkv", "Show.1080p.S01E02.mkv", "Show.4K.S01E03.mkv", "Show.1999.S01E04.mkv"]
+        for me in mixed:                                                  # one season in several qualities
+            self.assertEqual(sorted(near(me, *(m for m in mixed if m != me))), sorted(m for m in mixed if m != me))
+        self.assertEqual(near("مسلسل ٢٠٢٠ الحلقة 1.mkv", "مسلسل الحلقة 2.mkv", "مسلسل الحلقة 3.mkv"), ["مسلسل الحلقة 2.mkv", "مسلسل الحلقة 3.mkv"])
+        self.assertEqual(near("1923.S01E01.mkv", "1923.S01E02.mkv", "1923.S01E03.mkv", "1883.S01E04.mkv"), ["1923.S01E02.mkv", "1923.S01E03.mkv"])
+        self.assertEqual(near("E01.mkv", "E02.mkv", "Show E03.mkv"), ["E02.mkv", "Show E03.mkv"])
+        self.assertEqual(near("مسلسل الحلقة 1.mkv", "مسلسل الحلقة 2.mkv", "مسلسل آخر الحلقة 3.mkv", "مسلسل الحلقة 4.mkv"),
+                         ["مسلسل الحلقة 2.mkv", "مسلسل الحلقة 4.mkv"])
+
+
+class ShowsOfSeveralYears(unittest.TestCase):
+    """"Show", "Show 1999" and "Show 2003" in one folder."""
+
+    def near(self, me, *names):
+        with tempfile.TemporaryDirectory() as d:
+            for name in (me, *names):
+                open(os.path.join(d, name), "w").close()
+            return sorted(os.path.basename(x) for x in skipmark.neighbours(os.path.join(d, me)))
+
+    def each(self, *groups):
+        """Every episode is compared with its own group only."""
+        names = [n for g in groups for n in g]
+        for g in groups:
+            for me in g:
+                self.assertEqual(self.near(me, *(n for n in names if n != me)), sorted(n for n in g if n != me), me)
+
+    def test_no_number_comes_twice(self):
+        self.each([f"Show.S01E0{n}.mkv" for n in (1, 2, 3)], [f"Show.1999.S01E0{n}.mkv" for n in (4, 5, 6)], [f"Show.2003.S01E0{n}.mkv" for n in (7, 8, 9)])
+
+    def test_one_episode_of_each(self):
+        self.each(["Show.S01E01.mkv"], ["Show.1999.S01E02.mkv"], ["Show.2003.S01E03.mkv"])
+        self.each(["Show.1999.S01E01.mkv"], ["Show.2003.S01E02.mkv"])
+        self.each(["Show.S01E01.mkv"], ["Show.1999.S01E02.mkv"], ["Show.2003.S01E02.mkv"])      # the years share a number
+
+    def test_arabic_names_and_qualities(self):
+        self.each(["مسلسل الحلقة 1.mkv", "مسلسل 720p الحلقة 2.mkv"], ["مسلسل ١٩٩٩ الحلقة 3.mkv", "مسلسل 1999 1080p الحلقة 4.mkv"], ["مسلسل ٢٠٠٣ الحلقة 5.mkv"])
+
+    def test_one_year_is_still_the_same_show(self):
+        self.each(["Show.S01E01.mkv", "Show.1999.S01E02.mkv", "Show.S01E03.mkv", "Show.1999.1080p.S01E04.mkv"])
+        self.each(["Show.S01E01.mkv", "Show.1999.S01E02.mkv", "Show.S01E03.mkv"], ["Show.2003.S02E01.mkv", "Show.2003.S02E02.mkv"])    # another season
+        self.each(["Show.S01E01.mkv", "Show.1999.S01E02.mkv", "Show.S01E03.mkv"], ["Other.2003.S01E04.mkv", "Other.2003.S01E05.mkv"])
+
+    def test_names_of_episodes_before_the_number(self):
+        self.each(["The Pilot S01E01.mkv", "Going Home S01E02.mkv", "Summer 2003 S01E03.mkv"])
+
 
 class FirstCard(unittest.TestCase):
     def test_early_answer_moves_to_the_card(self):
@@ -1282,6 +1345,48 @@ class Memory(unittest.TestCase):
                     h.do_POST()                            # a fault that stays does not hold back the rest for ever
                 self.assertEqual(sent, [code, 200])
 
+    def test_a_file_replaced_while_it_is_read_gives_no_times(self):
+        def swap(path, *a):
+            with open(path, "w") as h:
+                h.write("another file")
+            return {"start": 2500.0, "end": 2600.0}
+        fine = {"duration_of": lambda p: 2600.0}
+        for work in ({"find_credits": swap, **fine}, {"find_credits": lambda p, d: swap(p) and 1 / 0, **fine},
+                     {"find_credits": lambda p, d: os.remove(p) or {"start": 1.0, "end": 2.0}, **fine}, {"duration_of": lambda p: swap(p) and 1 / 0}):
+            with tempfile.TemporaryDirectory() as d:
+                video = os.path.join(d, "x.mkv")
+                open(video, "w").close()
+                body, sent = server.json.dumps({"path": video}).encode(), []
+                h = server.Handler.__new__(server.Handler)
+                h.path, h.headers, h.rfile = "/analyze", {"Content-Length": str(len(body))}, mock.Mock(read=lambda n: body)
+                h.allowed, h.reply = lambda: True, lambda c, b, *a: sent.append((c, b))
+                with mock.patch.multiple(skipmark, CACHE=os.path.join(d, "cache"), **work), \
+                        mock.patch.object(server, "folders", lambda: []), mock.patch.object(server.sys, "stderr", mock.Mock()):
+                    h.do_POST()
+                self.assertEqual([c for c, _ in sent], [500])
+                self.assertIn("replaced", sent[0][1]["error"])
+                self.assertFalse(os.path.isdir(os.path.join(d, "cache")))
+
+    def test_the_sound_of_a_replaced_file_is_heard_again(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(intro, "CACHE", os.path.join(d, "cache")):
+            video, sound = os.path.join(d, "x.mkv"), [1]
+            open(video, "w").close()
+
+            def listen(*a):
+                return mock.Mock(returncode=0, stdout=np.array(sound, "<u4").tobytes(), stderr=b"")
+            with mock.patch.object(intro, "_listen", side_effect=listen) as heard:
+                second = 1_700_000_000 * 10**9
+                os.utime(video, ns=(second, second))
+                self.assertEqual([intro.fingerprint(video, 60)[0], intro.fingerprint(video, 60)[0], heard.call_count], [1, 1, 1])
+                sound[0] = 2                                       # same size, same second
+                os.utime(video, ns=(second + 10**8, second + 10**8))
+                self.assertEqual(intro.fingerprint(video, 60)[0], 2)
+                kept = os.listdir(intro.CACHE)
+                os.utime(video, ns=(second + 2 * 10**8, second + 2 * 10**8))
+                heard.side_effect = lambda *a: (os.utime(video, ns=(second + 3 * 10**8, second + 3 * 10**8)), listen())[1]
+                intro.fingerprint(video, 60)                       # replaced while it is heard: not remembered, nothing left behind
+                self.assertEqual(os.listdir(intro.CACHE), kept)
+
     def test_changed_neighbour_asks_for_a_new_answer(self):
         with tempfile.TemporaryDirectory() as d:
             me, other = os.path.join(d, "1.mkv"), os.path.join(d, "2.mkv")
@@ -1327,7 +1432,8 @@ class Memory(unittest.TestCase):
             with mock.patch.multiple(skipmark, CACHE=cache2, duration_of=lambda p: 2600.0,
                                      neighbours=lambda p, trouble=None: ["a.mkv", "b.mkv"], head=bad_head,
                                      find_title=lambda *a: None, find_credits=replace_on_credits):
-                skipmark.analyze(video)
+                with self.assertRaises(skipmark.Replaced):
+                    skipmark.analyze(video)
             self.assertFalse(os.path.isdir(cache2))
 
     def test_server_no_chromaprint_keeps_intros_and_disables_audio(self):
