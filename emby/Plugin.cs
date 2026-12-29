@@ -15,6 +15,8 @@ using MediaBrowser.Common;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Plugins;
@@ -131,6 +133,11 @@ namespace SkipMark.Emby
         [Help("For this save only. It also runs by itself every day at 4 in the morning.", "لهالمرة بس. وهو يشتغل لحاله كل يوم الساعة 4 الفجر.")]
         public bool StartAfterSave { get; set; } = false;
 
+        [Title("Scan automatically when new videos arrive", "افحص تلقائيًا عند إضافة فيديوهات جديدة")]
+        [Help("On = scans newly added seasons (and movies, if enabled) 2 minutes after imports finish, when saving markers is on. Off = runs on the schedule only.",
+            "شغّال = يفحص المواسم الجديدة (والأفلام إذا مفعّلة) تلقائيًا بعد دقيقتين من اكتمال الإضافة لما يكون حفظ العلامات شغّال. مطفي = يشتغل على الجدول بس.")]
+        public bool ScanOnNewMedia { get; set; } = true;
+
         public CaptionItem LinkCaption { get; set; }
 
         [Title("Engine address", "عنوان المحرك")]
@@ -225,6 +232,7 @@ namespace SkipMark.Emby
             base.OnOptionsSaved(o);
             if (!start) return;
             start = false;
+            DetectTask.ClearAuto();
             Host.Resolve<ITaskManager>().CancelIfRunningAndQueue<DetectTask>();   // a scan that already runs still has the old choices
         }
 
@@ -383,8 +391,47 @@ namespace SkipMark.Emby
         }
     }
 
+    internal sealed class AutoScope
+    {
+        public long[] SeasonIds { get; }
+        public long[] EpisodeIds { get; }
+        public long[] MovieIds { get; }
+        public DateTime CreatedUtc { get; }
+
+        public AutoScope(long[] seasonIds, long[] episodeIds, long[] movieIds)
+        {
+            SeasonIds = seasonIds;
+            EpisodeIds = episodeIds;
+            MovieIds = movieIds;
+            CreatedUtc = DateTime.UtcNow;
+        }
+    }
+
     public class DetectTask : IScheduledTask
     {
+        private static readonly object AutoGate = new object();
+        private static AutoScope pendingAuto;
+
+        internal static void SetAuto(AutoScope scope)
+        {
+            lock (AutoGate) pendingAuto = scope;
+        }
+
+        internal static void ClearAuto()
+        {
+            lock (AutoGate) pendingAuto = null;
+        }
+
+        private static AutoScope TakeAuto()
+        {
+            lock (AutoGate)
+            {
+                var scope = pendingAuto;
+                pendingAuto = null;
+                return scope != null && DateTime.UtcNow - scope.CreatedUtc < TimeSpan.FromMinutes(2) ? scope : null;
+            }
+        }
+
         private readonly ILibraryManager library;
         private readonly IItemRepository repository;
         private readonly IJsonSerializer json;
@@ -448,27 +495,36 @@ namespace SkipMark.Emby
 
         private async Task Scan(Options o, Summary run, CancellationToken cancel, IProgress<double> progress)
         {
+            var scope = TakeAuto();
             var url = o.Url();
             await CheckEngine(url, cancel).ConfigureAwait(false);   // not usable: fail the task visibly, touch nothing
 
-            var query = new InternalItemsQuery
+            List<BaseItem> items;
+            if (scope != null)
             {
-                IncludeItemTypes = o.Movies ? new[] { "Episode", "Movie" } : new[] { "Episode" },
-                Recursive = true
-            };
-            if (!string.IsNullOrWhiteSpace(o.OnlySeries))
-            {
-                var series = SeriesPick.Find(SeriesPick.All(library), o.OnlySeries);
-                if (series == null)          // never fall back to the whole library
-                    throw new InvalidOperationException(Say.It("The chosen series was not found in the library. Open the SkipMark settings and choose it again.",
-                        "المسلسل المختار ما لقيناه بالمكتبة. افتح إعدادات SkipMark واختره من جديد."));
-                query.IncludeItemTypes = new[] { "Episode" };
-                query.AncestorIds = new[] { series.InternalId };
+                items = ScopedItems(o, scope);
             }
-            var items = library.GetItemList(query)
-                .Where(i => !string.IsNullOrEmpty(i.Path) && (i.RunTimeTicks ?? 0) > 0)
-                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            else
+            {
+                var query = new InternalItemsQuery
+                {
+                    IncludeItemTypes = o.Movies ? new[] { "Episode", "Movie" } : new[] { "Episode" },
+                    Recursive = true
+                };
+                if (!string.IsNullOrWhiteSpace(o.OnlySeries))
+                {
+                    var series = SeriesPick.Find(SeriesPick.All(library), o.OnlySeries);
+                    if (series == null)          // never fall back to the whole library
+                        throw new InvalidOperationException(Say.It("The chosen series was not found in the library. Open the SkipMark settings and choose it again.",
+                            "المسلسل المختار ما لقيناه بالمكتبة. افتح إعدادات SkipMark واختره من جديد."));
+                    query.IncludeItemTypes = new[] { "Episode" };
+                    query.AncestorIds = new[] { series.InternalId };
+                }
+                items = library.GetItemList(query)
+                    .Where(i => !string.IsNullOrEmpty(i.Path) && (i.RunTimeTicks ?? 0) > 0)
+                    .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+            }
 
             int unreachable = 0, answered = 0;
             for (var n = 0; n < items.Count; n++)
@@ -527,6 +583,29 @@ namespace SkipMark.Emby
             progress.Report(100);
             log.Info("SkipMark: finished. items={0} {1}={2} failed={3}", items.Count,
                 o.WriteMarkers ? "written" : "would-write", run.marked, run.failed);
+        }
+
+        private List<BaseItem> ScopedItems(Options o, AutoScope scope)
+        {
+            var list = new List<BaseItem>();
+            if (scope.SeasonIds.Length > 0)
+                list.AddRange(library.GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { "Episode" }, AncestorIds = scope.SeasonIds, Recursive = true }));
+            if (scope.EpisodeIds.Length > 0)
+                list.AddRange(library.GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { "Episode" }, ItemIds = scope.EpisodeIds, Recursive = true }));
+            if (scope.MovieIds.Length > 0 && o.Movies && o.Credits && string.IsNullOrWhiteSpace(o.OnlySeries))
+                list.AddRange(library.GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { "Movie" }, ItemIds = scope.MovieIds, Recursive = true }));
+            if (!string.IsNullOrWhiteSpace(o.OnlySeries))
+            {
+                var series = SeriesPick.Find(SeriesPick.All(library), o.OnlySeries);
+                if (series == null)
+                    throw new InvalidOperationException(Say.It("The chosen series was not found in the library. Open the SkipMark settings and choose it again.",
+                        "المسلسل المختار ما لقيناه بالمكتبة. افتح إعدادات SkipMark واختره من جديد."));
+                list = list.Where(i => i is Episode ep && ep.SeriesId == series.InternalId).ToList();
+            }
+            return list.GroupBy(i => i.InternalId).Select(g => g.First())
+                .Where(i => !string.IsNullOrEmpty(i.Path) && (i.RunTimeTicks ?? 0) > 0)
+                .OrderBy(i => i.Path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         private async Task CheckEngine(string url, CancellationToken cancel)
@@ -617,6 +696,221 @@ namespace SkipMark.Emby
             var lines = old.Select(c => string.Join("\t", DateTime.UtcNow.ToString("o"), item.InternalId, item.Path,
                 c.MarkerType, c.StartPositionTicks));
             File.AppendAllLines(Path.Combine(dir, "replaced-markers.tsv"), lines, Encoding.UTF8);
+        }
+    }
+
+    /// <summary>Watches for newly added episodes/movies and queues a scoped DetectTask after a quiet window.</summary>
+    public sealed class NewMediaWatcher : IServerEntryPoint
+    {
+        internal static TimeSpan Debounce = TimeSpan.FromMinutes(2);
+        internal static TimeSpan WaitScan = TimeSpan.FromMinutes(1);
+        internal static TimeSpan AfterRun = TimeSpan.FromSeconds(15);
+
+        private readonly ILibraryManager library;
+        private readonly ITaskManager tasks;
+        private readonly IJsonSerializer json;
+        private readonly ILogger log;
+        private readonly object gate = new object();
+        private readonly HashSet<long> pendingSeasons = new HashSet<long>();
+        private readonly HashSet<long> pendingEpisodes = new HashSet<long>();
+        private readonly HashSet<long> pendingMovies = new HashSet<long>();
+        private Timer timer;
+        private bool waitForFinish;
+        private bool disposed;
+
+        public NewMediaWatcher(ILibraryManager library, ITaskManager tasks, IJsonSerializer json, ILogManager logs)
+        {
+            this.library = library;
+            this.tasks = tasks;
+            this.json = json;
+            log = logs.GetLogger("SkipMark");
+        }
+
+        public void Run()
+        {
+            library.ItemAdded += OnItemAdded;
+            tasks.TaskCompleted += OnTaskCompleted;
+        }
+
+        public void Dispose()
+        {
+            library.ItemAdded -= OnItemAdded;
+            tasks.TaskCompleted -= OnTaskCompleted;
+            Timer old;
+            lock (gate)
+            {
+                disposed = true;
+                pendingSeasons.Clear();
+                pendingEpisodes.Clear();
+                pendingMovies.Clear();
+                old = timer;
+                timer = null;
+            }
+            old?.Dispose();
+        }
+
+        private static bool Matches(BaseItem item, Options o)
+        {
+            if (item == null || item.IsVirtualItem || string.IsNullOrEmpty(item.Path)) return false;
+            if (!o.ScanOnNewMedia || !o.WriteMarkers) return false;
+            if (item is Movie)
+                return o.Movies && o.Credits && string.IsNullOrWhiteSpace(o.OnlySeries);
+            var ep = item as Episode;
+            if (ep == null || (!o.Intros && !o.Credits)) return false;
+            var chosen = (o.OnlySeries ?? "").Trim();
+            if (chosen.Length == 0) return true;
+            var series = ep.Series;
+            if (series == null) return true;         // exact check happens when the scan runs
+            if (Guid.TryParse(chosen, out _))
+                return string.Equals(SeriesPick.Key(series), chosen, StringComparison.OrdinalIgnoreCase);
+            return string.Equals(series.Name, chosen, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void OnItemAdded(object sender, ItemChangeEventArgs e)
+        {
+            try
+            {
+                var plugin = Plugin.Instance;
+                var item = e?.Item;
+                if (plugin == null || !Matches(item, plugin.Current)) return;
+                lock (gate)
+                {
+                    if (disposed) return;
+                    if (item is Movie) pendingMovies.Add(item.InternalId);
+                    else if (item is Episode ep && ep.SeriesId > 0 && ep.ParentId > 0) pendingSeasons.Add(ep.ParentId);
+                    else pendingEpisodes.Add(item.InternalId);
+                }
+                Arm(Debounce);
+            }
+            catch (Exception ex)
+            {
+                log.Error("SkipMark: auto-scan watch failed: {0}", ex.Message);
+            }
+        }
+
+        private void OnTaskCompleted(object sender, TaskCompletionEventArgs e)
+        {
+            if (e?.Task?.ScheduledTask?.Key != "SkipMarkDetect") return;
+            bool rerun;
+            lock (gate)
+            {
+                var wasWaiting = waitForFinish;
+                waitForFinish = false;
+                rerun = !disposed && wasWaiting && e.Result?.Status == TaskCompletionStatus.Completed;
+                if (wasWaiting && !rerun)
+                {
+                    pendingSeasons.Clear();
+                    pendingEpisodes.Clear();
+                    pendingMovies.Clear();
+                }
+            }
+            if (rerun) Arm(AfterRun);
+        }
+
+        private void Arm(TimeSpan delay)
+        {
+            lock (gate)
+            {
+                if (disposed) return;
+                waitForFinish = false;
+                if (timer == null) timer = new Timer(OnTimer, null, delay, Timeout.InfiniteTimeSpan);
+                else timer.Change(delay, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private bool IsDetectRunning() =>
+            tasks.ScheduledTasks.Any(t => t?.ScheduledTask?.Key == "SkipMarkDetect" && t.State != TaskState.Idle);
+
+        private bool WaitIfBusy()
+        {
+            if (library.IsScanRunning)
+            {
+                Arm(WaitScan);
+                return true;
+            }
+            if (!IsDetectRunning()) return false;
+            lock (gate)
+            {
+                if (disposed) return true;
+                waitForFinish = true;
+            }
+            if (IsDetectRunning()) return true;
+            lock (gate)
+            {
+                if (!waitForFinish) return true;
+                waitForFinish = false;
+            }
+            return false;
+        }
+
+        private bool HasPending()
+        {
+            lock (gate)
+            {
+                return !disposed && (pendingSeasons.Count > 0 || pendingEpisodes.Count > 0 || pendingMovies.Count > 0);
+            }
+        }
+
+        private AutoScope TakePending()
+        {
+            lock (gate)
+            {
+                if (disposed || (pendingSeasons.Count == 0 && pendingEpisodes.Count == 0 && pendingMovies.Count == 0))
+                    return null;
+                var scope = new AutoScope(pendingSeasons.ToArray(), pendingEpisodes.ToArray(), pendingMovies.ToArray());
+                pendingSeasons.Clear();
+                pendingEpisodes.Clear();
+                pendingMovies.Clear();
+                return scope;
+            }
+        }
+
+        private void OnTimer(object state)
+        {
+            try
+            {
+                if (!HasPending()) return;
+                var plugin = Plugin.Instance;
+                if (plugin == null) return;
+                var o = plugin.Current;
+                if (!o.ScanOnNewMedia || !o.WriteMarkers || (!o.Intros && !o.Credits))
+                {
+                    TakePending();
+                    return;
+                }
+                if (WaitIfBusy()) return;
+
+                var health = Task.Run(async () =>
+                {
+                    using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+                        return await EngineLink.Check(o.Url(), json, limit.Token).ConfigureAwait(false);
+                }).GetAwaiter().GetResult();
+                if (health == null || health.blocked)
+                {
+                    TakePending();
+                    log.Warn("SkipMark: {0}", "new videos arrived, but the engine is not ready; skipping auto-scan until the next schedule");
+                    return;
+                }
+
+                // Re-check after the network call so a scan that started meanwhile is never hijacked.
+                o = plugin.Current;
+                if (!o.ScanOnNewMedia || !o.WriteMarkers || (!o.Intros && !o.Credits))
+                {
+                    TakePending();
+                    return;
+                }
+                if (WaitIfBusy()) return;
+
+                var scope = TakePending();
+                if (scope == null) return;
+                log.Info("SkipMark: {0}", "new videos arrived, queueing scan for newly added items");
+                DetectTask.SetAuto(scope);
+                tasks.QueueIfNotRunning<DetectTask>();
+            }
+            catch (Exception ex)
+            {
+                log.Error("SkipMark: auto-scan queue failed: {0}", ex.Message);
+            }
         }
     }
 }
