@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["no-such-file.mkv", "--json"]
+status.code = 1
+fs.sandbox = true

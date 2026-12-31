@@ -1,6 +1,6 @@
 ; SkipMark installer for Windows. Built by installer/build.py, which prepares the payload folder:
-;   app\python  private Python with numpy and OpenCV
-;   app\engine  the engine
+;   app\engine    the engine, with ONNX Runtime and DirectML, which read the text model
+;   app\licenses  of everything in it that others made
 ;   SkipMark.Emby.dll, SkipMark.Jellyfin.dll
 ; The text-detection model (97 MB) is downloaded during setup and checked by its fingerprint.
 #ifndef AppVer
@@ -10,10 +10,10 @@
   #define Payload "..\out\payload"
 #endif
 #ifndef ModelUrl
-  #define ModelUrl "https://raw.githubusercontent.com/oyyd/frozen_east_text_detection.pb/master/frozen_east_text_detection.pb"
+  #define ModelUrl "https://huggingface.co/aglaia-models/east-text-detection/resolve/cff903006557e88b3b556217b95ef31726015557/frozen_east_text_detection.pb"
 #endif
-; the same file on a second server, for when the first one is busy
-#define ModelUrl2 "https://huggingface.co/aglaia-models/east-text-detection/resolve/cff903006557e88b3b556217b95ef31726015557/frozen_east_text_detection.pb"
+; the same file on a second server, for when the first one is busy; it is slower
+#define ModelUrl2 "https://raw.githubusercontent.com/oyyd/frozen_east_text_detection.pb/master/frozen_east_text_detection.pb"
 #define ModelSha "9b486f3c3eee77b4c8cc91a83892c37026cca7d29b79bf3b93772ccd2db58454"
 #define UninstallKey "Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1E3B0C-52B7-4C0E-9C39-7A4B1D0E8F25}_is1"
 #define Site "https://github.com/3bdALR7mann/skipmark"
@@ -86,8 +86,6 @@ ar.ModelText=مرة وحدة بس، وحجمه 97 ميجا
 en.ModelText=Only once, 97 MB
 ar.ModelFailed=ما قدرنا ننزّل نموذج كشف الكتابة. تأكد من الإنترنت وجرب مرة ثانية.
 en.ModelFailed=The text-detection model could not be downloaded. Check the internet connection and try again.
-ar.NoFfmpeg=ما لقينا Emby أو Jellyfin أو ffmpeg على هالجهاز. المحرك يحتاج ffmpeg عشان يقرا الفيديو. تبي تكمل التثبيت؟
-en.NoFfmpeg=Emby, Jellyfin and ffmpeg were not found on this computer. The engine needs ffmpeg to read video. Continue anyway?
 ar.JellyfinAdmin=لقينا Jellyfin، بس مجلد إضافاته يحتاج صلاحية مسؤول. عشان تتركب إضافته، شغّل ملف التثبيت مرة ثانية واختر التثبيت لكل المستخدمين.
 en.JellyfinAdmin=Jellyfin was found, but its plugin folder needs administrator rights. To add its plugin, run this setup again and choose to install for all users.
 ar.OtherEngine=فيه نسخة ثانية من محرك SkipMark شغّالة على هالجهاز. سكّر نافذتها أو احذف النسخة القديمة، وبعدها اضغط إعادة المحاولة.
@@ -105,6 +103,25 @@ en.NotOurs=This folder already holds other files named python or engine. Choose 
 [InstallDelete]
 ; an update with the option switched off must not leave the old shortcut behind
 Type: files; Name: "{autostartup}\SkipMark.lnk"; Tasks: not autostart
+; up to 0.5.5 the engine was written in Python and brought a copy of it. These are the files setup had put there
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages\numpy*"
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages\cv2"
+Type: filesandordirs; Name: "{app}\python\Lib\site-packages\opencv_python_headless*"
+Type: files; Name: "{app}\python\python*"
+Type: files; Name: "{app}\python\*.pyd"
+Type: files; Name: "{app}\python\*.dll"
+Type: files; Name: "{app}\python\LICENSE.txt"
+Type: files; Name: "{app}\engine\credits.py"
+Type: files; Name: "{app}\engine\get_model.py"
+Type: files; Name: "{app}\engine\intro.py"
+Type: files; Name: "{app}\engine\media.py"
+Type: files; Name: "{app}\engine\plex_credits.py"
+Type: files; Name: "{app}\engine\refine.py"
+Type: files; Name: "{app}\engine\server.py"
+Type: files; Name: "{app}\engine\shared.py"
+Type: files; Name: "{app}\engine\skipmark.py"
+Type: files; Name: "{app}\engine\slides.py"
+Type: files; Name: "{app}\engine\titles.py"
 
 [Tasks]
 Name: "endfirst"; Description: "{cm:EndFirst}"; GroupDescription: "{cm:EndGroup}"; Flags: exclusive
@@ -123,16 +140,16 @@ Source: "art\skipmark.ico"; DestDir: "{app}"; Flags: ignoreversion
 #endif
 
 [Icons]
-Name: "{autostartup}\SkipMark"; Filename: "{app}\python\pythonw.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"; Tasks: autostart
-Name: "{autoprograms}\SkipMark\SkipMark"; Filename: "{app}\python\pythonw.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"
+Name: "{autostartup}\SkipMark"; Filename: "{app}\engine\skipmark-server.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"; Tasks: autostart
+Name: "{autoprograms}\SkipMark\SkipMark"; Filename: "{app}\engine\skipmark-server.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"
 Name: "{autoprograms}\SkipMark\{cm:Status}"; Filename: "http://127.0.0.1:8765/"
 
 [Run]
-Filename: "{app}\python\pythonw.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"; Flags: nowait; Check: ShouldStart
+Filename: "{app}\engine\skipmark-server.exe"; Parameters: "{code:EngineArgs}"; WorkingDir: "{app}\engine"; Flags: nowait; Check: ShouldStart
 Filename: "http://127.0.0.1:8765/"; Description: "{cm:OpenStatus}"; Flags: postinstall shellexec nowait skipifsilent
 
 [UninstallRun]
-Filename: "{app}\python\python.exe"; Parameters: """{app}\engine\server.py"" --stop"; Flags: runhidden; RunOnceId: "StopEngine"
+Filename: "{app}\engine\skipmark-server.exe"; Parameters: "--stop"; Flags: runhidden; RunOnceId: "StopEngine"
 
 [UninstallDelete]
 Type: files; Name: "{app}\engine\east_public.pb"
@@ -191,17 +208,10 @@ begin
     Result := HasJellyfin and CanWrite(JellyfinData(''));
 end;
 
-function HasFfmpeg: Boolean;
-begin
-  Result := FileExists(ExpandConstant('{userappdata}\Emby-Server\system\ffmpeg.exe')) or
-    FileExists(ExpandConstant('{commonpf}\Jellyfin\Server\ffmpeg.exe')) or
-    (GetEnv('FFMPEG') <> '') or (FileSearch('ffmpeg.exe', GetEnv('PATH')) <> '');
-end;
-
 function EngineArgs(Param: String): String;
 begin
   { the engine fills in LOCALAPPDATA itself, so every Windows user gets an own log }
-  Result := ExpandConstant('"{app}\engine\server.py"') + ' --log "%LOCALAPPDATA%\skipmark\engine.log"';
+  Result := '--log "%LOCALAPPDATA%\skipmark\engine.log"';
   if WizardIsTaskSelected('endfirst') then
     Result := Result + ' --refine';
 end;
@@ -252,13 +262,6 @@ end;
 function ShouldStart: Boolean;
 begin
   Result := ExpandConstant('{param:NOSTART|0}') <> '1';
-end;
-
-function InitializeSetup: Boolean;
-begin
-  Result := True;
-  if not HasFfmpeg then
-    Result := SuppressibleMsgBox(CustomMessage('NoFfmpeg'), mbConfirmation, MB_YESNO, IDYES) = IDYES;
 end;
 
 procedure InitializeWizard;
@@ -333,6 +336,26 @@ begin
     Result := CompareText(RemoveBackslashUnlessRoot(Before), RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) = 0;
 end;
 
+{ Up to 0.5.5 it was a script for the Python next to it. }
+procedure StopEngine(App: String; AsUser: Boolean);
+var
+  Name, Params: String;
+  Code: Integer;
+begin
+  Name := AddBackslash(App) + 'engine\skipmark-server.exe';
+  Params := '--stop';
+  if not FileExists(Name) then
+  begin
+    Name := AddBackslash(App) + 'python\python.exe';
+    Params := '"' + AddBackslash(App) + 'engine\server.py" --stop';
+  end;
+  if FileExists(Name) then
+    if AsUser then
+      ExecAsOriginalUser(Name, Params, '', SW_HIDE, ewWaitUntilTerminated, Code)
+    else
+      Exec(Name, Params, '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code, Wait: Integer;
@@ -365,13 +388,10 @@ begin
   if Result <> '' then
     Exit;
   { stop an earlier per-user copy as the original user (never elevated) before checking the port }
-  if (OldApp <> '') and FileExists(AddBackslash(OldApp) + 'python\python.exe') then
-    ExecAsOriginalUser(AddBackslash(OldApp) + 'python\python.exe', '"' + AddBackslash(OldApp) + 'engine\server.py" --stop', '',
-      SW_HIDE, ewWaitUntilTerminated, Code);
+  if OldApp <> '' then
+    StopEngine(OldApp, True);
   { an older copy may be running from this folder }
-  if FileExists(ExpandConstant('{app}\python\python.exe')) then
-    Exec(ExpandConstant('{app}\python\python.exe'), ExpandConstant('"{app}\engine\server.py" --stop'), '',
-      SW_HIDE, ewWaitUntilTerminated, Code);
+  StopEngine(ExpandConstant('{app}'), False);
   { whatever still answers was started from another folder and would keep the port, so the new engine could not start }
   while ShouldStart and EngineAnswers do
     if SuppressibleMsgBox(CustomMessage('OtherEngine'), mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
@@ -409,14 +429,6 @@ begin
     MoveAway(JellyfinData('') + '\plugins\SkipMark\SkipMark.Jellyfin.dll');
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssInstall then
-    Before := TasksBefore;
-  if CurStep = ssPostInstall then
-    RemovePlugins(Before, WizardIsTaskSelected('emby'), WizardIsTaskSelected('jellyfin'));
-end;
-
 { Python leaves its own __pycache__ folders behind. Everything else that setup did not put there stays. }
 procedure Tidy(Dir: String);
 var
@@ -439,6 +451,18 @@ begin
     end;
   end;
   RemoveDir(Dir);                             { only when it is empty }
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then
+    Before := TasksBefore;
+  if CurStep = ssPostInstall then
+  begin
+    RemovePlugins(Before, WizardIsTaskSelected('emby'), WizardIsTaskSelected('jellyfin'));
+    Tidy(ExpandConstant('{app}\python'));
+    Tidy(ExpandConstant('{app}\engine'));
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

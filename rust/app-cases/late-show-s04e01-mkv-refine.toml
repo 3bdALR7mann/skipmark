@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/mixed/Late Show S04E01.mkv", "--json", "--refine"]
+status.code = 0
+fs.sandbox = true

@@ -1,0 +1,159 @@
+What SkipMark changes in FFmpeg 7.1.6.
+
+A decoder of HEVC that shows nothing but key pictures (-skip_frame nokey) has to count the ones it leaves out as well: the numbers in a film
+are short, and where two key pictures are too far apart it takes a long step forwards for one back. Then it shows them in the wrong order,
+and loses those that come to a number that was there already. FFmpeg 5.1 counted all of them. 7.1 no longer does.
+
+A decoder of HEVC that begins in the middle of a film has none of the pictures the next ones are made of, and makes them up. 7.1 counts those
+among the pictures it holds, is full at once, and shows what comes next before its turn. 5.1 waited for as many pictures as the film says. It
+also left out the pictures that are shown before the first key picture, by their numbers: 7.1 leaves out only those behind certain key
+pictures, and shows the others made of nothing. And where two films were joined, 7.1 can take a picture of the first one for one of the
+second one with the same number, and lose it.
+
+Where a picture is missing that others of HEVC are made of, FFmpeg invents one and says nothing. A graphics card then shows something else
+than the processor, and the driver of Intel falls over it now and then. A decoder that is told to give up over errors (AV_EF_EXPLODE) and
+works on a card now does so there as well. And where only a part of a picture is missing, the processor shows what was in that memory before.
+It now says that something is wrong.
+
+With every picture of HEVC there can be a message about its brightness (HDR10+). Some phones fill it up with zeros, more than 7.1 takes, and
+then it throws the picture away with it: nothing of such a film is left. 5.1 took them all. This is how FFmpeg itself corrected it later
+(df1bb639853d).
+
+The length of an MP4 file stands in its header. FFmpeg 5.1 believed it. 7.1 takes the longest track instead, which is often some hundredths
+of a second off: and the engine works out from the length of a film where it looks.
+
+--- a/libavcodec/hevc/hevcdec.c
++++ b/libavcodec/hevc/hevcdec.c
+@@ -3227,13 +3227,18 @@
+     memset(l->is_pcm,        0, (sps->min_pu_width + 1) * (sps->min_pu_height + 1));
+     memset(l->tab_slice_address, -1, pic_size_in_ctb * sizeof(*l->tab_slice_address));
+ 
+-    if (IS_IDR(s))
++    if (IS_IDR(s) || new_sequence)
+         ff_hevc_clear_refs(l);
+ 
+     s->slice_idx         = 0;
+     s->first_nal_type    = s->nal_unit_type;
+     s->poc               = s->sh.poc;
+ 
++    if (new_sequence)
++        s->max_ra = INT_MAX;
++    if (IS_IRAP(s) && s->max_ra == INT_MAX)
++        s->max_ra = IS_IDR(s) ? INT_MIN : s->poc;
++
+     if (IS_IRAP(s))
+         s->no_rasl_output_flag = IS_IDR(s) || IS_BLA(s) ||
+                                  (s->nal_unit_type == HEVC_NAL_CRA_NUT && s->last_eos);
+@@ -3314,7 +3319,7 @@
+ 
+     ret = ff_hevc_output_frames(s, s->layers_active_decode, s->layers_active_output,
+                                 sps->temporal_layer[sps->max_sub_layers - 1].num_reorder_pics,
+-                                sps->temporal_layer[sps->max_sub_layers - 1].max_dec_pic_buffering, 0);
++                                FF_ARRAY_ELEMS(l->DPB), 0);
+     if (ret < 0)
+         goto fail;
+ 
+@@ -3444,6 +3449,11 @@
+             return ret;
+         }
+     } else {
++        for (int i = 0; i < l->sps->ctb_size; i++)
++            if (l->tab_slice_address[i] < 0) {
++                av_log(s->avctx, AV_LOG_ERROR, "A part of the picture is missing.\n");
++                break;
++            }
+         if (s->avctx->err_recognition & AV_EF_CRCCHECK &&
+             s->sei.picture_hash.is_md5) {
+             ret = verify_md5(s, out->f);
+@@ -3490,13 +3500,22 @@
+         (s->avctx->skip_frame >= AVDISCARD_NONINTRA && s->sh.slice_type != HEVC_SLICE_I) ||
+         (s->avctx->skip_frame >= AVDISCARD_NONKEY && !IS_IRAP(s)) ||
+         ((s->nal_unit_type == HEVC_NAL_RASL_R || s->nal_unit_type == HEVC_NAL_RASL_N) &&
+-         s->no_rasl_output_flag)) {
+-        if (s->sh.first_slice_in_pic_flag)
++         s->sh.poc <= s->max_ra)) {
++        if (s->sh.first_slice_in_pic_flag) {
+             s->skipping_frame = 1;
++            /* 8.3.1 */
++            if (s->temporal_id == 0 &&
++                !ff_hevc_nal_is_nonref(s->nal_unit_type) &&
++                s->nal_unit_type != HEVC_NAL_RADL_R      &&
++                s->nal_unit_type != HEVC_NAL_RASL_R)
++                s->poc_tid0 = s->sh.poc;
++        }
+         return 0;
+     }
+     if (s->sh.first_slice_in_pic_flag)
+         s->skipping_frame = 0;
++    if (s->nal_unit_type == HEVC_NAL_RASL_R)
++        s->max_ra = INT_MIN;
+ 
+     // switching to a new layer, mark previous layer's frame (if any) as done
+     if (s->cur_layer != layer_idx &&
+@@ -3660,6 +3679,8 @@
+             eos_at_start = 0;
+         }
+     }
++    if (s->last_eos)
++        s->max_ra = INT_MAX;
+ 
+     /*
+      * Check for RPU delimiter.
+@@ -3980,6 +4001,7 @@
+     s->poc_tid0   = s0->poc_tid0;
+     s->eos        = s0->eos;
+     s->no_rasl_output_flag = s0->no_rasl_output_flag;
++    s->max_ra     = s0->max_ra;
+     s->skipping_frame = s0->skipping_frame;
+ 
+     s->is_nalff        = s0->is_nalff;
+--- a/libavcodec/hevc/hevcdec.h
++++ b/libavcodec/hevc/hevcdec.h
+@@ -526,6 +526,7 @@
+ 
+     // NoRaslOutputFlag associated with the last IRAP frame
+     int no_rasl_output_flag;
++    int max_ra;                 ///< RASL pictures up to this POC are left out
+ 
+     // The first slice of the current picture was skipped (undecodable RASL
+     // or avctx->skip_frame), so drop its remaining slices too
+--- a/libavcodec/hevc/refs.c
++++ b/libavcodec/hevc/refs.c
+@@ -467,6 +467,9 @@
+         return AVERROR_INVALIDDATA;
+ 
+     if (!ref) {
++        if (s->avctx->hwaccel && (s->avctx->err_recognition & AV_EF_EXPLODE) &&
++            list != &s->rps[ST_FOLL] && list != &s->rps[LT_FOLL])
++            return AVERROR_INVALIDDATA;
+         ref = generate_missing_ref(s, l, poc);
+         if (!ref)
+             return AVERROR(ENOMEM);
+--- a/libavformat/mov.c
++++ b/libavformat/mov.c
+@@ -1903,6 +1903,8 @@
+     av_log(c->fc, AV_LOG_TRACE, "time scale = %i\n", c->time_scale);
+ 
+     c->duration = (version == 1) ? avio_rb64(pb) : avio_rb32(pb); /* duration */
++    if (!c->trex_data)
++        c->fc->duration = av_rescale(c->duration, AV_TIME_BASE, c->time_scale);
+     avio_rb32(pb); /* preferred scale */
+ 
+     avio_rb16(pb); /* preferred volume */
+--- a/libavutil/hdr_dynamic_metadata.c
++++ b/libavutil/hdr_dynamic_metadata.c
+@@ -68,8 +68,12 @@
+     if (!s)
+         return AVERROR(ENOMEM);
+ 
+-    if (size > AV_HDR_PLUS_MAX_PAYLOAD_SIZE)
+-        return AVERROR(EINVAL);
++    if (size > AV_HDR_PLUS_MAX_PAYLOAD_SIZE) {
++        for (size_t i = AV_HDR_PLUS_MAX_PAYLOAD_SIZE; i < size; i++)
++            if (data[i])
++                return AVERROR_INVALIDDATA;
++        size = AV_HDR_PLUS_MAX_PAYLOAD_SIZE;
++    }
+ 
+     memcpy(padded_buf, data, size);
+     // Zero-initialize the buffer padding to avoid overreads into uninitialized data.

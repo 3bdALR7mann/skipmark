@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/silent", "--json"]
+status.code = 0
+fs.sandbox = true

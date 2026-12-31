@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/short/Wink S01E02.mkv", "--json"]
+status.code = 1
+fs.sandbox = true

@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/with cover.mkv", "--json", "--refine"]
+status.code = 0
+fs.sandbox = true

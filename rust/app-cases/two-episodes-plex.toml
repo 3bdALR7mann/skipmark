@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/pair/Dune 1x01.mkv"]
+status.code = 0
+fs.sandbox = true

@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/notes.txt"]
+status.code = 1
+fs.sandbox = true

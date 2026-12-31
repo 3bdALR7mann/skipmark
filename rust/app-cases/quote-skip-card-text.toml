@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/quote/Sand City/Season 01/Sand City S01E01.mkv", "--skip-card"]
+status.code = 0
+fs.sandbox = true

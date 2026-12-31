@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["-hx"]
+status.code = 0
+fs.sandbox = true
