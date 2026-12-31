@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/mixed/New Show S02E03.wmv", "--json"]
+status.code = 0
+fs.sandbox = true

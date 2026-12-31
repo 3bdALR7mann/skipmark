@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/cut short.mkv", "--json", "--refine"]
+status.code = 1
+fs.sandbox = true

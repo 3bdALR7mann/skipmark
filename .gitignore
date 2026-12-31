@@ -14,4 +14,17 @@ tests/*
 !tests/jf_e2e.py
 !tests/e2e_engine.py
 !tests/library_check.py
+!tests/make_cases.py
+!tests/as_exe.py
+!tests/server_check.py
+!tests/port_check.py
+!tests/odd_files.py
+!tests/port_world.py
 out/
+rust/target/
+rust/native/out-linux/
+# rust-anything: what it keeps for itself, and the videos of the recorded runs (tests/make_cases.py makes them)
+rust/.app-record/
+rust/.rust-anything/
+rust/app-cases/files/
+rust/app-cases/replay-report.md

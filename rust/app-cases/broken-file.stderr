@@ -1,0 +1,3 @@
+FAILED tests/cases/media/broken.mkv: cannot read duration: [..]
+[matroska,webm @ [..]] EBML header parsing failed
+[CWD]\tests\cases\media\broken.mkv: Invalid data found when processing input

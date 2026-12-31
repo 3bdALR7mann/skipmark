@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/silent/Quiet S02E02.mkv", "--json", "--refine"]
+status.code = 0
+fs.sandbox = true

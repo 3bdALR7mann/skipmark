@@ -1,0 +1,5 @@
+msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and vcruntime140_1.dll belong to the Microsoft Visual C++ runtime 14.44.
+ONNX Runtime needs them. They are as Microsoft made them. Copyright (c) Microsoft Corporation.
+
+The terms of the runtime: https://visualstudio.microsoft.com/license-terms/vs2022-cruntime/
+Who may distribute it: https://learn.microsoft.com/visualstudio/releases/2022/redistribution

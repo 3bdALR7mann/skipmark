@@ -1,6 +1,12 @@
 * text=auto
 *.cmd text eol=crlf
 hooks/* text eol=lf
+*.sh text eol=lf
+*.patch text eol=lf
+# recorded answers are compared byte by byte
+rust/app-cases/** -text
 *.png binary
 *.bmp binary
 *.ico binary
+*.mkv binary
+*.mp4 binary

@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/plain/Sand City/Season 01", "--json", "--refine"]
+status.code = 0
+fs.sandbox = true

@@ -177,6 +177,11 @@ class LongAndShortNamesInOneSeason(unittest.TestCase):
 class EndToEndPreflight(unittest.TestCase):
     """The end-to-end tests stop before any container when the engine would not find the demo folder."""
 
+    def setUp(self):
+        patch = mock.patch.object(e2e_engine, "ENGINE", server.HOME)
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def ask(self, media, source="/media", **state):
         maps = [server.mapping(f"{source}={media}")]
         with mock.patch.multiple(server.Handler, **{"maps": maps, "refine": True, "problem": None, "log_message": lambda *a: None, **state}), \
@@ -220,8 +225,8 @@ class LibraryGate(unittest.TestCase):
                 return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=d, capture_output=True, text=True, **k)
             if git("init").returncode:
                 self.skipTest("no git")
-            os.makedirs(os.path.join(d, "engine")), os.makedirs(os.path.join(d, "tests")), os.makedirs(os.path.join(d, "hooks"))
-            for name, text in (("engine/a.py", ""), ("tests/library_check.py", "print('asked')")):
+            os.makedirs(os.path.join(d, "rust")), os.makedirs(os.path.join(d, "tests")), os.makedirs(os.path.join(d, "hooks"))
+            for name, text in (("rust/a.rs", ""), ("tests/library_check.py", "print('asked')")):
                 with open(os.path.join(d, name), "w") as f:
                     f.write(text)
             with open(hook, "rb") as f, open(os.path.join(d, "hooks", "pre-push"), "wb") as g:
@@ -229,16 +234,21 @@ class LibraryGate(unittest.TestCase):
             os.chmod(os.path.join(d, "hooks", "pre-push"), 0o755)
             git("add", "."), git("commit", "-m", "x"), git("init", "--bare", "there.git"), git("tag", "v1")
             git("config", "core.hooksPath", "hooks")
-            open(os.path.join(d, "engine", "b.py"), "w").close()
+            open(os.path.join(d, "rust", "b.rs"), "w").close()
             self.assertIn("not the one in this folder", git("push", os.path.join(d, "there.git"), "v1").stderr)
-            os.remove(os.path.join(d, "engine", "b.py"))
+            os.remove(os.path.join(d, "rust", "b.rs"))
             self.assertIn("asked", git("push", os.path.join(d, "there.git"), "v1").stderr)
 
     def setUp(self):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
-        for name in ("SET", "TIMES", "LIBRARY"):
-            patch = mock.patch.object(library_check, name, os.path.join(self.dir.name, name))
+        engine = os.path.join(self.dir.name, "engine")
+        os.makedirs(engine)
+        open(os.path.join(engine, "skipmark-server.exe"), "w").close()
+        patches = [mock.patch.object(library_check, name, os.path.join(self.dir.name, name)) for name in ("SET", "TIMES", "LIBRARY")]
+        patches += [mock.patch.object(e2e_engine, "ENGINE", engine),
+                    mock.patch.object(library_check, "near", lambda files: [len(skipmark.neighbours(f)) for f in files])]
+        for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
 

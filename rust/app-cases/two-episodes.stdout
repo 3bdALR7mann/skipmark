@@ -1,0 +1,2 @@
+{"file": "[CWD]\\tests\\cases\\media\\pair\\Dune 1x01.mkv", "duration": 420.094, "neighbours": 1, "intro": null, "credits": {"start": 376.083, "end": 420.094, "confidence": "medium", "method": "picture+cards+cut", "plex_style": 377.079}, "device": "NVIDIA GeForce RTX 3080", "notes": []}
+{"file": "[CWD]\\tests\\cases\\media\\pair\\Dune 1x02.mkv", "duration": 420.094, "neighbours": 1, "intro": null, "credits": {"start": 376.083, "end": 420.094, "confidence": "medium", "method": "picture+cards+cut", "plex_style": 377.079}, "device": "NVIDIA GeForce RTX 3080", "notes": []}

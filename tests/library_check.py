@@ -1,4 +1,5 @@
-"""Checks the engine against a real library before a release. Reads the videos only; what it writes stays in tests/ and out of git.
+"""Checks the engine against a real library before a release: the programs that installer/build.py has put together. Reads the videos only;
+what it writes stays in tests/ and out of git.
 
   python tests/library_check.py names <folder>...   episodes that have nothing to be compared with although their season is there (seconds)
       --accept                                      the ones found now are known, report only new ones
@@ -8,30 +9,38 @@
 library_set.json: [{"file": ..., "credits": seconds or null, "intro": [start, end] or null, "quick": true}], from another program or checked by eye.
 """
 import collections
-import glob
 import hashlib
 import json
 import os
 import subprocess
 import sys
-import tempfile
 import time
-from concurrent.futures import ThreadPoolExecutor
+import urllib.error
+
+import e2e_engine
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ENGINE = os.path.join(os.path.dirname(HERE), "engine")
 SET, TIMES, LIBRARY = (os.path.join(HERE, f"library_{n}.json") for n in ("set", "times", "names"))
-CLOSE, PARTS, ENOUGH = 1.0, 2, 20             # seconds; analyses side by side; episodes that make a run count
-sys.path.insert(0, ENGINE)
+CLOSE, ENOUGH = 1.0, 20                       # seconds; episodes that make a run count
+RUST = os.path.join(e2e_engine.ROOT, "rust")
+sys.path.insert(0, os.path.join(e2e_engine.ROOT, "engine"))
 
 
 def engine_id():
     """Changes with every change to the engine."""
     h = hashlib.sha1()
-    for f in sorted(glob.glob(os.path.join(ENGINE, "*.py"))):
-        with open(f, "rb") as code:
-            h.update(os.path.basename(f).encode() + b"\0" + code.read().replace(b"\r\n", b"\n"))
+    for name in sorted(os.listdir(e2e_engine.ENGINE)):
+        with open(os.path.join(e2e_engine.ENGINE, name), "rb") as f:
+            h.update(name.encode() + b"\0" + hashlib.file_digest(f, "sha1").digest())
     return h.hexdigest()
+
+
+def newer():
+    """What was changed since the programs were built."""
+    built = os.path.getmtime(os.path.join(e2e_engine.ENGINE, "skipmark-server.exe"))
+    files = [os.path.join(RUST, f) for f in ("Cargo.toml", "Cargo.lock", "build.rs")]
+    files += [os.path.join(RUST, d, f) for d in ("src", "programs", "native") for f in os.listdir(os.path.join(RUST, d))]
+    return [f for f in files if os.path.isfile(f) and os.path.getmtime(f) > built]
 
 
 def load(path):
@@ -46,27 +55,22 @@ def save(path, what):
         json.dump(what, f, ensure_ascii=False, indent=1)
 
 
+def near(files):
+    """How many neighbours the engine finds for each file. Cargo builds what it asks from the code that is here now."""
+    ask = ["cargo", "run", "--quiet", "--profile", "quick", "--manifest-path", os.path.join(RUST, "Cargo.toml"), "--example", "neighbours"]
+    return [int(n) for n in subprocess.run(ask, input="\n".join(files), stdout=subprocess.PIPE, encoding="utf-8", check=True).stdout.split()]
+
+
 def alone(folders):
     """(number of videos, those with fewer than two neighbours in a folder that holds three episodes of the season or more)"""
     import skipmark
-    real, listed = os.listdir, {}
-
-    def once(d="."):                          # every folder is asked for again and again
-        if d not in listed:
-            listed[d] = real(d)
-        return listed[d]
     files = [os.path.join(d, f) for top in folders for d, _, names in os.walk(top) for f in names if os.path.splitext(f)[1].lower() in skipmark.VIDEO]
-    seasons = collections.defaultdict(set)
-    for f in files:
-        key = skipmark.episode_key(f)
+    keys, seasons = {f: skipmark.episode_key(f) for f in files}, collections.defaultdict(set)
+    for f, key in keys.items():
         if key:
             seasons[os.path.dirname(f), key[0]].add(key[1])
-    os.listdir = once
-    try:
-        return len(files), sorted(f for f in files if (key := skipmark.episode_key(f)) and len(seasons[os.path.dirname(f), key[0]]) >= 3
-                                  and len(skipmark.neighbours(f)) < 2)
-    finally:
-        os.listdir = real
+    some = sorted(f for f, key in keys.items() if key and len(seasons[os.path.dirname(f), key[0]]) >= 3)
+    return len(files), [f for f, n in zip(some, near(some), strict=True) if n < 2]
 
 
 def names(folders=(), accept=False):
@@ -88,24 +92,22 @@ def names(folders=(), accept=False):
     return [f"names: nothing to compare with any more: {f}" for f in new]
 
 
-def worker(part, everything):
-    import plex_credits
-    from skipmark import analyze
-    for row in chosen(everything)[part::PARTS]:
-        t, out = time.time(), {"file": row["file"], "off": {}}
-        try:
-            r = analyze(row["file"], credits=row.get("credits") is not None, intros=bool(row.get("intro")))
-            want = {"credits": row["credits"]} if row.get("credits") is not None else {}
-            got = {"credits": r["credits"] and r["credits"]["start"]}
-            if row.get("intro"):
-                want.update(intro_start=row["intro"][0], intro_end=row["intro"][1])
-                got.update(intro_start=r["intro"] and r["intro"]["start"], intro_end=r["intro"] and r["intro"]["end"])
-            out["off"] = {k: None if got[k] is None else round(got[k] - want[k], 3) for k in want}
-        except Exception as exc:
-            out["error"] = str(exc)[:200]
-        print(json.dumps({**out, "secs": round(time.time() - t, 1)}), flush=True)
-    sys.stdout.flush()
-    plex_credits.leave(0)
+def tried(row, port):
+    t, out = time.time(), {"file": row["file"], "off": {}}
+    want, got = {}, {}
+    try:
+        r = e2e_engine.ask(port, "/analyze", {"path": row["file"], "credits": row.get("credits") is not None, "intros": bool(row.get("intro"))}, 3600)
+        if row.get("credits") is not None:
+            want["credits"], got["credits"] = row["credits"], r["credits"] and r["credits"]["start"]
+        if row.get("intro"):
+            want.update(intro_start=row["intro"][0], intro_end=row["intro"][1])
+            got.update(intro_start=r["intro"] and r["intro"]["start"], intro_end=r["intro"] and r["intro"]["end"])
+        out["off"] = {k: None if got[k] is None else round(got[k] - want[k], 3) for k in want}
+        if r.get("failed"):
+            out["error"] = "; ".join(r["notes"])[:200]
+    except urllib.error.HTTPError as e:
+        out["error"] = json.loads(e.read()).get("error", str(e))[:200]
+    return {**out, "secs": round(time.time() - t, 1)}
 
 
 def chosen(everything):
@@ -121,17 +123,12 @@ def wrong(row):
 
 
 def times(everything=False):
-    before = engine_id()
     if not chosen(everything):
         return ["times: library_set.json has no episodes"]
-    with tempfile.TemporaryDirectory(prefix="skipmark-times-", ignore_cleanup_errors=True) as cache:      # nothing from an older engine
-        env = {**os.environ, "SKIPMARK_CACHE": cache, "PYTHONUTF8": "1"}
-        parts = [subprocess.Popen([sys.executable, os.path.abspath(__file__), "worker", str(i), str(int(everything))], stdout=subprocess.PIPE,
-                                  env=env, text=True, encoding="utf-8") for i in range(PARTS)]
-        with ThreadPoolExecutor(PARTS) as readers:       # a pipe that nobody reads stops its worker
-            rows = [json.loads(line) for out in readers.map(lambda p: p.communicate()[0], parts) for line in out.splitlines()]
-    if len(rows) != len(chosen(everything)):
-        return [f"times: only {len(rows)} of {len(chosen(everything))} episodes were answered"]
+    port, before, rows = e2e_engine.launch(), engine_id(), []
+    for row in chosen(everything):
+        rows.append(tried(row, port))
+        print(f"{len(rows):4d}  {rows[-1]['secs']:6.1f} s  {os.path.basename(row['file'])}  {wrong(rows[-1]) or 'ok'}", flush=True)
     if engine_id() != before:
         return ["times: the engine was changed during the run"]
     save(TIMES, {"engine": before, "rows": rows})
@@ -140,6 +137,10 @@ def times(everything=False):
 
 def measured():
     """What is wrong with the last run of `times`."""
+    if not os.path.isfile(os.path.join(e2e_engine.ENGINE, "skipmark-server.exe")):
+        return ["times: the programs are not built, see installer/build.py"]
+    if newer():
+        return ["times: the programs are older than " + os.path.relpath(newer()[0], e2e_engine.ROOT) + ", build them again"]
     last = load(TIMES)
     if not last or last["engine"] != engine_id():
         return ["times: this engine was never tried on real episodes, run: python tests/library_check.py times"]
@@ -153,8 +154,6 @@ def measured():
 def main(args):
     flags, rest = {a for a in args if a.startswith("--")}, [a for a in args if not a.startswith("--")]
     what = rest.pop(0) if rest else ""
-    if what == "worker":
-        return worker(int(rest[0]), rest[1] == "1")
     if what == "names":
         bad = names(rest, "--accept" in flags)
     elif what == "times":

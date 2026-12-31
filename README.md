@@ -14,6 +14,7 @@
 
 - **يشتغل على جهازك:** حلقاتك ما تنرفع لأي مكان.
 - **ما يعتمد على اللغة:** يكشف مكان الكتابة وما يقراها، ومضبوط على مسلسلات عربية وأجنبية.
+- **سريع:** المحرك مكتوب بـRust، وكل اللي يحتاجه داخله. ما يبي Python ولا ffmpeg.
 - **يستخدم كرت الشاشة:** وإذا ما لقى كرت مناسب يكمل على المعالج.
 
 ![زر تخطي المقدمة في Jellyfin](docs/images/jellyfin-skip-intro.png)
@@ -31,7 +32,7 @@
 إذا تركت خيار التشغيل مع ويندوز، يشتغل المحرك مخفي أول ما تدخل على الجهاز. عشان تتأكد إنه شغّال، افتح «حالة SkipMark» من قائمة ابدأ.
 
 - **إضافة Jellyfin:** إذا ما طلع لك خيارها، شغّل ملف التثبيت مرة ثانية واختر التثبيت لكل المستخدمين. وإذا ما طلع بعدها، معناها ما لقى مجلد Jellyfin على هالجهاز، أو ما عنده صلاحية يكتب فيه.
-- **بدون Emby أو Jellyfin على نفس الجهاز:** تحتاج ffmpeg كامل، يعني معه ffprobe ودعم chromaprint. المحرك بالعادة يستخدم النسخة اللي معاهم.
+- **بدون Emby أو Jellyfin على نفس الجهاز:** يشتغل عادي، ما يحتاج أي برنامج ثاني.
 - **التحديث:** شغّل ملف التثبيت الجديد فوق القديم، وبعدها أعد تشغيل Emby أو Jellyfin.
 - **الحذف:** من إعدادات ويندوز، مثل أي برنامج. العلامات اللي انكتبت تبقى.
 
@@ -40,7 +41,6 @@
 | اللي يطلع لك | الحل |
 |---|---|
 | «محرك SkipMark ما يرد» أو `The SkipMark engine does not answer` | غالبًا المحرك طافي. شغّل **SkipMark** من قائمة ابدأ، وبعدها أعد المهمة. إذا كان شغّال، تأكد من عنوان المحرك في الإعدادات |
-| `ffmpeg was not found` | ركّب ffmpeg، وشغّل المحرك من جديد |
 | ملف التثبيت يقول فيه نسخة ثانية من المحرك | سكّر نافذة النسخة القديمة أو احذفها، واضغط إعادة المحاولة |
 | «المسلسل المختار ما لقيناه» أو `The chosen series was not found` | تغيّر المسلسل بالمكتبة. افتح الإعدادات واختره من جديد |
 | رسالة فيها `file not found on the engine's computer` | المحرك ما يعرف وين الملفات. شوف [إذا الخادم في Docker](#إذا-الخادم-في-docker) |
@@ -135,7 +135,7 @@
 
 ## التثبيت اليدوي
 
-طريقة ثانية بدون ملف التثبيت. تحتاج [Python](https://www.python.org/downloads/) 3.12 أو أحدث، وffmpeg.
+طريقة ثانية بدون ملف التثبيت، تشغّل المحرك الأول المكتوب بـPython. نفس النتايج بس أبطأ بواجد. تحتاج [Python](https://www.python.org/downloads/) 3.12 أو أحدث، وffmpeg كامل، يعني معه ffprobe ودعم chromaprint. إذا عندك Emby أو Jellyfin على نفس الجهاز، يستخدم النسخة اللي معاهم.
 
 1. نزّل المشروع من **Code → Download ZIP** وفك الضغط.
 2. شغّل `setup.cmd` مرة وحدة، وبعدها `start-engine.cmd --refine` وخله مفتوح. بدون `--refine` تطلع العلامة بتوقيت Plex.
@@ -161,12 +161,15 @@
 </div>
 
 ```bat
-venv\Scripts\python.exe engine\skipmark.py "H:\series\Show\Season 01"
-venv\Scripts\python.exe engine\skipmark.py "movie.mkv" --json
-venv\Scripts\python.exe engine\skipmark.py "H:\series\Show" --edl
+cd /d "%LOCALAPPDATA%\Programs\SkipMark\engine"
+skipmark.exe "H:\series\Show\Season 01"
+skipmark.exe "movie.mkv" --json
+skipmark.exe "H:\series\Show" --edl
 ```
 
 <div dir="rtl">
+
+إذا ثبّته لكل المستخدمين، المجلد هو `%ProgramFiles%\SkipMark\engine`. وأضف `--refine` عشان تطلع نفس نتيجة وضع «أول ما تخلص القصة».
 
 خيار `--edl` يكتب ملف `.edl` جنب كل فيديو لقى فيه مقدمة أو تتر، للمشغلات اللي تدعمه مثل Kodi، وما يكتب فوق ملف موجود. كتابة الملف مجربة، بس ما جربناه داخل Kodi.
 
@@ -187,7 +190,7 @@ venv\Scripts\python.exe engine\skipmark.py "H:\series\Show" --edl
 
 بعد هالفحص صلحنا وحدة من الحلقتين العربيتين.
 
-تشغّله كذا: `start-engine.cmd --refine`
+تختاره وقت التثبيت: «أول ما تخلص القصة».
 
 ### المقدمة
 
@@ -215,7 +218,7 @@ venv\Scripts\python.exe engine\skipmark.py "H:\series\Show" --edl
 - **مقدمة مدموجة بالمشهد، أو تختلف صورتها وصوتها كل حلقة:** ممكن ما يلقاها.
 - **مقدمة قصيرة، مجرد اسم على سواد:** يلقاها إذا تكررت في حلقتين غيرها على الأقل. إذا كان الاسم يتحرك طول الوقت، أو يدخل ببطء، أو يطلع من الشاشة بحركة، ما يحط علامة.
 - **مقولة أو اسم الحلقة على شاشة سودة بعد المقدمة:** زر التخطي يوقف قبلها. إذا تبيه يتخطاها، شغّل **تخطي المقولة بعد المقدمة**. وإذا ما أكدتها الحلقات المجاورة، تبقى بدون تخطي.
-- **السرعة:** على RTX 3080 ومع وضع «أول ما تخلص القصة»، قسنا ثمان حلقات من أربع مسلسلات، المقدمة والتتر مع بعض. أول حلقة من الموسم تاخذ من دقيقة ونص إلى 3 دقايق لأنه يسمع الحلقات المجاورة، واللي بعدها حوالي دقيقة. في 4K: أول حلقة أقل من 5 دقايق بشوي، واللي بعدها حوالي دقيقة و40 ثانية. الوقت يختلف حسب طول التتر ودقة الفيديو وسرعة الهاردسك. وضع Plex أسرع لأنه ما يقارن النهاية مع الحلقات المجاورة. بدون كرت شاشة ياخذ وقت أطول. النتيجة تنحفظ، والفحص الثاني لنفس الحلقة سريع إذا خلص الأول بدون مشاكل، وما تغيّر الملف ولا الحلقات المجاورة ولا الخيارات ولا نسخة البرنامج.
+- **السرعة:** على i9-12900K وRTX 3080 ومع وضع «أول ما تخلص القصة»، المقدمة والتتر مع بعض: أول حلقة من الموسم 10 ثواني من SSD، وحوالي دقيقة من هاردسك خارجي لأنه يسمع الحلقات المجاورة. اللي بعدها حوالي 5 ثواني. وأول حلقة 4K أخذت 43 ثانية. الوقت يختلف حسب طول التتر ودقة الفيديو وسرعة الهاردسك. وضع Plex أسرع لأنه ما يقارن النهاية مع الحلقات المجاورة. بدون كرت شاشة ياخذ وقت أطول. النتيجة تنحفظ، والفحص الثاني لنفس الحلقة سريع إذا خلص الأول بدون مشاكل، وما تغيّر الملف ولا الحلقات المجاورة ولا الخيارات ولا نسخة البرنامج.
 - **الإصدارات:** مجرب على Emby 4.10.3 وJellyfin 12.4. إصدار ثاني ممكن يحتاج إعادة بناء.
 
 ## للمطورين
@@ -223,15 +226,49 @@ venv\Scripts\python.exe engine\skipmark.py "H:\series\Show" --edl
 </div>
 
 ```bash
+export MSYS_NO_PATHCONV=1               # Git Bash: leaves the paths for docker alone
+docker run --rm -v "$PWD/rust/native:/native" debian:trixie bash /native/build.sh   # FFmpeg and the other libraries, once
+cargo test --manifest-path rust/Cargo.toml
+cargo build --release --manifest-path rust/Cargo.toml
 dotnet build emby -c Release -o out/emby
 dotnet build jellyfin -c Release -o out/jellyfin
 mkdir -p out/plugins && cp out/emby/SkipMark.Emby.dll out/jellyfin/SkipMark.Jellyfin.dll out/plugins/
-python -m unittest discover -s tests -p "test_units.py"
+python installer/build.py --version 0.6.0 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 python tests/make_demo.py demo          # the invented season used in the pictures
-python installer/build.py --version 0.5.5 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 ```
 
 <div dir="rtl">
+
+على ويندوز تحتاج Rust نوع `x86_64-pc-windows-gnu` ومعه MinGW-w64. وعلى لينكس المكتبات تنبني كذا، قبل أوامر `cargo`:
+
+</div>
+
+```bash
+docker run --rm -e TARGET=linux -e OUT=/native/out-linux -v "$PWD/rust/native:/native" debian:trixie bash /native/build.sh
+export SKIPMARK_NATIVE="$PWD/rust/native/out-linux"
+```
+
+<div dir="rtl">
+
+المحرك في `rust`، وهو نقل للمحرك الأول اللي بلغة Python في `engine`. الأول باقي كمرجع، والاثنين لازم يعطون نفس الجواب:
+
+</div>
+
+```bash
+cargo build --profile quick --example port --manifest-path rust/Cargo.toml
+python tests/port_check.py              # the same input for the functions of both engines, equal to the last bit
+python tests/odd_files.py out/odd       # films that a recorder, a cut or a strange program left behind
+python tests/make_demo.py out/demo && python tests/make_demo.py out/quote --quote
+python tests/make_cases.py out/demo out/quote tests/cases       # the films of the recorded answers
+rust-anything app replay . --build rust/target/release/skipmark.exe   # the answers of the first engine to 68 commands
+python -m unittest discover -s tests -p "test_units.py"          # the first engine itself
+```
+
+<div dir="rtl">
+
+الأجوبة المسجلة في `rust/app-cases`، وسجلتها أداة [rust-anything](https://github.com/erkamyaman/rust-anything).
+
+المتغير `SKIPMARK_DEVICE` يحدد كرت الشاشة: `cpu` يطفي كل الكروت، وجزء من اسم الكرت مثل `nvidia` أو `intel` يخليه يستخدم هالكرت بس.
 
 الملفين `tests/emby_e2e.py` و`tests/jf_e2e.py` يجربون الإضافتين داخل حاويات Docker مؤقتة على مسلسل التجربة، ويشغّلون المحرك بنفسهم.
 
@@ -240,6 +277,8 @@ python installer/build.py --version 0.5.5 --plugins out/plugins   # Windows only
 ## الرخصة
 
 رخصة المشروع GPL-3.0. نموذج كشف الكتابة هو [EAST](https://github.com/argman/EAST)، وينزل وقت التجهيز وما هو موجود داخل المستودع.
+
+المحرك فيه مكتبات [FFmpeg](https://ffmpeg.org) وChromaprint وFFTW وdav1d وlibjpeg-turbo وzlib، ومعه ONNX Runtime وDirectML وVisual C++ من Microsoft. رخصهم تنزل مع البرنامج في مجلد `licenses`.
 
 كشف التتر يتبع أسلوب Plex. المشروع مستقل، وما له علاقة رسمية بـ Plex أو Emby أو Jellyfin.
 

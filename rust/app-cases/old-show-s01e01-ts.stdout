@@ -1,0 +1,1 @@
+{"file": "[CWD]\\tests\\cases\\media\\mixed\\Old Show S01E01.ts", "duration": 420.048, "neighbours": 3, "intro": {"start": 27.031, "end": 66.986, "confidence": "high", "method": "audio 3/3+cut/cut"}, "credits": {"start": 377.04, "end": 420.048, "confidence": "high", "method": "plex-style", "segments": [[377.04, 420.048]]}, "device": "NVIDIA GeForce RTX 3080", "notes": []}

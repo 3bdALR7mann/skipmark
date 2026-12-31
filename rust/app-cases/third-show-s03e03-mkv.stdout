@@ -1,0 +1,1 @@
+{"file": "[CWD]\\tests\\cases\\media\\mixed\\مسلسل é 100% S03E03.mkv", "duration": 421.594, "neighbours": 2, "intro": {"start": 45.067, "end": 85.057, "confidence": "high", "method": "audio 2/2+cut/cut"}, "credits": {"start": 376.354, "end": 421.594, "confidence": "high", "method": "plex-style", "segments": [[376.354, 421.594]]}, "device": "NVIDIA GeForce RTX 3080", "notes": []}

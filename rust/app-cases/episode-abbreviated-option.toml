@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["tests/cases/media/plain/Sand City/Season 01/Sand City S01E01.mkv", "--js", "--fo"]
+status.code = 0
+fs.sandbox = true

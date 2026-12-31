@@ -1,0 +1,16 @@
+usage: skipmark.exe [-h] [--json] [--edl] [--force] [--refine] [--skip-card]
+                    target
+
+Find intro and end credits in local video files.
+
+positional arguments:
+  target
+
+options:
+  -h, --help   show this help message and exit
+  --json
+  --edl        write a .edl file next to each video
+  --force      ignore cached results
+  --refine     go further than Plex: move the start to the first card, use the
+               closing music
+  --skip-card  the opening also covers a quotation on black that follows it

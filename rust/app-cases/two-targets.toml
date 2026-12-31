@@ -1,0 +1,4 @@
+bin.name = "skipmark"
+args = ["a.mkv", "b.mkv"]
+status.code = 2
+fs.sandbox = true

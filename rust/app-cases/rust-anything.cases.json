@@ -1,0 +1,273 @@
+{
+  "schema": "rust-anything-cases/1",
+  "cases": {
+    "cut-short": {
+      "digest": "275efdcab84b69a3ed84215b506c309a206483addf986048f5a974d2484defef",
+      "wild": []
+    },
+    "cut-short-refine": {
+      "digest": "dfc6c31d5eefb9e3f04f3333c373c641624f6c14a69317979894a92022a5d74b",
+      "wild": []
+    },
+    "empty-file": {
+      "digest": "26b94a085da6e8192a005f69fc6f374eb22cca5314c8c53ba5d27a8f515b9b84",
+      "wild": []
+    },
+    "episode-abbreviated-option": {
+      "digest": "3f369d6567252788b61eb23b10b21405ed87614cf1e028992f7e2b05238d622f",
+      "wild": []
+    },
+    "episode-json": {
+      "digest": "cee8806199131d78fb4328611f63b6e429ce96886bba232ac5e085735b79cbb0",
+      "wild": []
+    },
+    "episode-refine-json": {
+      "digest": "0e7ba9f1398bfb10bf6daa7c38cd2115dd8594122f95088dfce4890e790c8f21",
+      "wild": []
+    },
+    "episode-refine-text": {
+      "digest": "d35f4fca0a57b6a83d6409df931911bb3a27ddccc93af1770c3e850c4684189f",
+      "wild": []
+    },
+    "episode-text": {
+      "digest": "508392971401b234386af397e5280319f775ab75163eb3b5a1dafb69d43b0a94",
+      "wild": []
+    },
+    "film": {
+      "digest": "cf59070092215776f986afa3c0e180e30270637769ca0b903b510c839eaad00a",
+      "wild": []
+    },
+    "film-refine": {
+      "digest": "2b63947626940c90f60bf3d08d13fefa76e571c8a65244c17bdc92bc069a4340",
+      "wild": []
+    },
+    "folder-without-videos": {
+      "digest": "1185f94d8502031d2828b7631bab5f05362b05250a1beb6dc2389f6feadcf5c9",
+      "wild": []
+    },
+    "help": {
+      "digest": "b05d71fc707da1790c213ef968234031b8fb7292ad4de21914e9161c9ec71b19",
+      "wild": []
+    },
+    "help-and-more": {
+      "digest": "e20096cc4d10253d3db906204bf2019200f306b5590b5bfa603e49b2a2625610",
+      "wild": []
+    },
+    "help-with-a-value": {
+      "digest": "35e065dcf9359f7bbe345f0ba91e5c7dff7fa0beff3cd85315f70cd7836d3844",
+      "wild": []
+    },
+    "late-show-s04e01-mkv": {
+      "digest": "b7c4f3f9063817647c277261969ccbd2bf0a6fa44fc764d50f242c20c8c0ad97",
+      "wild": []
+    },
+    "late-show-s04e01-mkv-refine": {
+      "digest": "3188938c8c5eb97cc52e770ab8f13e1fbc96ee97f9557963daf588b61fed5918",
+      "wild": []
+    },
+    "late-show-s04e02-mkv": {
+      "digest": "f012648c0cf7d198924a07ebbf0f2b9b076e68cf1f1c9486d9fd9e9a1fb19f57",
+      "wild": []
+    },
+    "late-show-s04e02-mkv-refine": {
+      "digest": "f1fbf088d2a5a491a06da340e274d620ee05ca93eeb4ccd6a7ed59a5645eeb11",
+      "wild": []
+    },
+    "late-show-s04e03-ts": {
+      "digest": "8eae01fff524652a24e561f7eada9563bd00f789f2ce3c88135d213ed5bc4656",
+      "wild": []
+    },
+    "late-show-s04e03-ts-refine": {
+      "digest": "e7a531cab6feb6bc63f044273b822c3b08385d4a3467785c14a043a00a583449",
+      "wild": []
+    },
+    "late-show-s04e04-mkv": {
+      "digest": "4c6aa9a98678f7f53704d4de1d7bdcd68971a9e9396beee9536dfcf1750a82ff",
+      "wild": []
+    },
+    "late-show-s04e04-mkv-refine": {
+      "digest": "08d147514a6bba5470ea61f24825be300dc95a6104df7bd77bb0cc0b3e29e00d",
+      "wild": []
+    },
+    "missing-file-json": {
+      "digest": "d8de69be46eb415b42a2d47768eeb19cd3adf297af1b4142b7ad159e972bc595",
+      "wild": []
+    },
+    "missing-file-text": {
+      "digest": "87e9c36e55dd1262489517afd538bfed5eb2a7817187310fe3d07eda9edcfe49",
+      "wild": []
+    },
+    "new-show-02e01-webm": {
+      "digest": "fff9db7e8dee2cd60b1dbe4cd4a7af91774b7847fe43a8dfa1dc078698fc16a2",
+      "wild": []
+    },
+    "new-show-02e01-webm-refine": {
+      "digest": "d80e74fce0079a063fe461dba7e81f8f8421c74cf87fd6b11a688ddd07272680",
+      "wild": []
+    },
+    "new-show-s02e02-mkv": {
+      "digest": "ca0257deada0a30718ee759d2a86e3d63fc625378216e6c58bfa494e84938457",
+      "wild": []
+    },
+    "new-show-s02e02-mkv-refine": {
+      "digest": "2b35d095b2d9ec7beb60944b19821aa4f07db53424bea17109188300a9a975e7",
+      "wild": []
+    },
+    "new-show-s02e03-wmv": {
+      "digest": "798c8991cdc7d1f44d8f8227aefae2c916ec30b45f0442c7364ab06d944135ff",
+      "wild": []
+    },
+    "new-show-s02e03-wmv-refine": {
+      "digest": "e71881f1680273c1523f0481e691877b0254dc220e3792f37d3673b6dc23f29e",
+      "wild": []
+    },
+    "new-show-s02e04-mov": {
+      "digest": "74a03bd47ba87514e7719515474013a1a92ac88761c9febb3c44a06d7ae8da56",
+      "wild": []
+    },
+    "new-show-s02e04-mov-refine": {
+      "digest": "6659236a14de7228b388e1f2fa28a238ee0e58e89a877c6a6ef5c3e9ab358005",
+      "wild": []
+    },
+    "no-arguments": {
+      "digest": "b58767bbe4c5d2fc6e96aca6726f0f941572ebf7090f37e700ef7c609efd2d93",
+      "wild": []
+    },
+    "no-sound": {
+      "digest": "0fa45f7bfef091fe65c40a042cbcf07538a45dda79c84ec8497ba4af10b16137",
+      "wild": []
+    },
+    "no-sound-plex": {
+      "digest": "cbd511f64d7faf88c7bc4188f1e40cf720151d8beb7b143f9dedcca50c49547d",
+      "wild": []
+    },
+    "not-a-video": {
+      "digest": "97d2ac9836746d5a0b8b6ef4c00467b73fcaa0ccc5ad6ef6edf817f1509566c0",
+      "wild": []
+    },
+    "old-show-s01e01-ts": {
+      "digest": "99484adabcb663af23dfc7b05734fb9cb42b5359b803ee8e1c9fb5a2334a367d",
+      "wild": []
+    },
+    "old-show-s01e01-ts-refine": {
+      "digest": "7e16672ffb54e5f3a0deb9864e6cb9fa438515fe534c1cd0d8021cfb99e013aa",
+      "wild": []
+    },
+    "old-show-s01e02-avi": {
+      "digest": "497feb60a6cd7dfdde51e682b55b982f789829f9d2af237e92926cbbd92431ad",
+      "wild": []
+    },
+    "old-show-s01e02-avi-refine": {
+      "digest": "516a97e5025c67104f2ab1b7f4c9352586e2cbe46d0ae31cd20ee58b177a6045",
+      "wild": []
+    },
+    "old-show-s01e03-mp4": {
+      "digest": "d81e0b820b2b8a7baed0f326c44a86065d0bc0a7195759033a1835805a053f7b",
+      "wild": []
+    },
+    "old-show-s01e03-mp4-refine": {
+      "digest": "c233533c220bf4dbc6ef56841bbc884e4126fa5f2454e44ef8df07e5667ea031",
+      "wild": []
+    },
+    "old-show-s01e04-mpg": {
+      "digest": "781ac2f4136a845f37ece3a292ad190ae19fb42eab63d611ebd410ffe716b024",
+      "wild": []
+    },
+    "old-show-s01e04-mpg-refine": {
+      "digest": "5a2bcbc517117d9505548b0dd5d137fc1bcaa0eb2c822f8d658ef6b0be6008aa",
+      "wild": []
+    },
+    "option-with-a-value": {
+      "digest": "9f4d2a77bc7fc28b2ba5db2f23fb5962e1c1725e0b07d609d1414f8f2d2fda52",
+      "wild": []
+    },
+    "quote-json": {
+      "digest": "7812e3e5fcf1133bfd3142db3ba282b07c6ac01dc08930397c58c2fae9f28c35",
+      "wild": []
+    },
+    "quote-refine-json": {
+      "digest": "f610b9cf4cabc358e89fd95c39da67acda8849757b860a17eb04ea3bdea9c762",
+      "wild": []
+    },
+    "quote-refine-skip-card": {
+      "digest": "3950b3351a1506525a3c7aa31a7701b31f2f2611053087eee834a6224a3e29f3",
+      "wild": []
+    },
+    "quote-season-edl-refine": {
+      "digest": "0b2793b6f4a3c114e3ca5d5f6dbd2d562048180e92848e496f86b8e779eab8fc",
+      "wild": []
+    },
+    "quote-skip-card-text": {
+      "digest": "7ad4875db8099f6382d8eb35d4375f48c501a27830172b184ee8e4742ed04e85",
+      "wild": []
+    },
+    "season-edl": {
+      "digest": "c4761d60d0465bedfd22f0d3ba5b1ec1a887f11e3276e2fd3c31da5d6d0d137a",
+      "wild": []
+    },
+    "season-refine-json": {
+      "digest": "1ca202610eb7d0b717f41fcfd505c450bcca9073caa20ec12b80dfa4099ae653",
+      "wild": []
+    },
+    "short": {
+      "digest": "e70753799f67dfad90d9493306d40601e1fc1acd6f4916fc6c25a6f7cef69239",
+      "wild": []
+    },
+    "short-refine": {
+      "digest": "b44d6b2098d5ce65d286f3695255af42f76acf22cf34325437b65cb70581ec6d",
+      "wild": []
+    },
+    "sound-only": {
+      "digest": "59d483cb3b846452d9340f5ce97ceb93f7d2dfccd4a5a9f9387a8734a7ad8076",
+      "wild": []
+    },
+    "third-show-s03e01-mkv": {
+      "digest": "a8c60302a6cf2aa663d182e5cd109680e7a6e2b54af2fcd394b9a7108dd776b7",
+      "wild": []
+    },
+    "third-show-s03e01-mkv-refine": {
+      "digest": "275dc4619c4fd17d9ac750a484daabaafbb61d62244e52889adb3a889156d94c",
+      "wild": []
+    },
+    "third-show-s03e02-mkv": {
+      "digest": "454b330226b3e7138f3cfa2ff552b46220de6708cae6cba314cf2b29a36f0364",
+      "wild": []
+    },
+    "third-show-s03e02-mkv-refine": {
+      "digest": "2687fa7f0ed1b76ce78ab46584a11a1e4058c767cf3ad6338a230797b6a9fd78",
+      "wild": []
+    },
+    "third-show-s03e03-mkv": {
+      "digest": "386476408d3d1baaf7eaeaf5da097b2b4c290f4e38c9b375521c49ee4339aafb",
+      "wild": []
+    },
+    "third-show-s03e03-mkv-refine": {
+      "digest": "69f3db5356ed5c1371882adf65c269a848a927d5a7ee8b7f4529e905aac7ef2f",
+      "wild": []
+    },
+    "third-show-text": {
+      "digest": "dc68f73a4a159dec5389c3b21bbe064e76ccf0c5e8561f26407278398e779fae",
+      "wild": []
+    },
+    "two-episodes": {
+      "digest": "fdaa1c430b9010995313abd55b6f6fd2ae07798a47eeb1cb13413bfe15efbf74",
+      "wild": []
+    },
+    "two-episodes-plex": {
+      "digest": "5686bbc0cca9374877abb92089ab2c2b7c2a14e417a80084613e29995d7ff2ef",
+      "wild": []
+    },
+    "two-targets": {
+      "digest": "d0cbac45093379a63f063ddd582a96213c3427532cd69f3b70d70e990e2ebaf0",
+      "wild": []
+    },
+    "unknown-option": {
+      "digest": "f6b75f2a02b73efa17654b9c9bb9432c9245e8ea4069fec70588fce04dec62bd",
+      "wild": []
+    },
+    "with-cover": {
+      "digest": "8c215f3f9dd038c5161a49e46376b6c55cc43f17f9ef56bf062455303583fab6",
+      "wild": []
+    }
+  }
+}

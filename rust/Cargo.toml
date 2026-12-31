@@ -1,0 +1,44 @@
+[package]
+name = "skipmark"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.89"
+license = "GPL-3.0-or-later"
+description = "Finds the intro and the end credits of TV episodes and films, on your own computer"
+publish = false
+
+[lib]
+name = "skipmark"
+path = "src/lib.rs"
+
+[[bin]]
+name = "skipmark"
+path = "programs/skipmark.rs"
+
+[[bin]]
+name = "skipmark-server"
+path = "programs/server.rs"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+strip = "symbols"
+
+[profile.dev]
+opt-level = 2
+
+# Nearly as fast as the release, and built in seconds: for measurements while working.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = "none"
+debug = "line-tables-only"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
