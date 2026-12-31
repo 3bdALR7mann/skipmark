@@ -2,9 +2,11 @@
 # A v* tag starts a release. It is pushed only after this very engine was tried on a real library (tests/library_check.py).
 # Switch on once: git config core.hooksPath hooks
 top=$(git rev-parse --show-toplevel) || exit 1
-while read -r _ sha ref _; do
+while read -r _ sha ref was; do
   case "$ref" in refs/tags/v*) ;; *) continue ;; esac
   case "$sha" in *[!0]*) ;; *) continue ;; esac          # a tag that is taken away
+  # a tag that is out there already and keeps every file brings nothing new to check
+  case "$was" in *[!0]*) git diff-tree --quiet "$was" "$sha" 2>/dev/null && continue ;; esac
   if ! git diff --quiet "$sha" -- rust installer || [ -n "$(git ls-files --others --exclude-standard -- rust)" ]; then
     echo "pre-push: the engine in $ref is not the one in this folder, so the check would say nothing about it" >&2
     exit 1
