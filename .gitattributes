@@ -10,3 +10,6 @@ rust/app-cases/** -text
 *.ico binary
 *.mkv binary
 *.mp4 binary
+# the language bar on GitHub names the engine's language only
+* -linguist-detectable
+*.rs linguist-detectable
