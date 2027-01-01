@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using Emby.Web.GenericEdit;
 using Emby.Web.GenericEdit.Common;
 using Emby.Web.GenericEdit.Elements;
+using Emby.Web.GenericEdit.Elements.List;
 using Emby.Web.GenericEdit.Validation;
 using MediaBrowser.Common;
 using MediaBrowser.Common.Configuration;
@@ -18,10 +19,13 @@ using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Net;
 using MediaBrowser.Controller.Persistence;
 using MediaBrowser.Controller.Plugins;
+using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Attributes;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.Events;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -93,6 +97,8 @@ namespace SkipMark.Emby
         public StatusItem Engine { get; set; }
 
         public StatusItem LastRun { get; set; }
+
+        public GenericItemList Scan { get; set; }
 
         public CaptionItem FindCaption { get; set; }
 
@@ -178,6 +184,8 @@ namespace SkipMark.Emby
     public class Plugin : BasePluginSimpleUI<Options>
     {
         private bool start;
+        private volatile bool opened;       // the settings page, since Emby was started
+        private readonly SemaphoreSlim telling = new SemaphoreSlim(1, 1);
 
         public static Plugin Instance { get; private set; }
 
@@ -208,8 +216,10 @@ namespace SkipMark.Emby
 
         protected override Options OnBeforeShowUI(Options o)
         {
+            opened = true;
             o.Engine = EngineState(o.Url());
             o.LastRun = LastRunState();
+            o.Scan = new GenericItemList();     // see Counter.Greet
             o.FindCaption = new CaptionItem(Say.It("What to find", "وش يكتشف"));
             o.SaveCaption = new CaptionItem(Say.It("Saving", "الحفظ"));
             o.LinkCaption = new CaptionItem(Say.It("Connection", "الاتصال"));
@@ -218,6 +228,7 @@ namespace SkipMark.Emby
             o.OnlySeries = picked != null ? SeriesPick.Key(picked) : (o.OnlySeries ?? "").Trim();
             o.SeriesList = SeriesChoices(all, picked == null ? o.OnlySeries : "");
             o.StartAfterSave = false;
+            _ = Counter.Greet();
             return base.OnBeforeShowUI(o);
         }
 
@@ -227,6 +238,7 @@ namespace SkipMark.Emby
             o.StartAfterSave = false;
             o.EngineUrl = o.Url();
             o.Engine = o.LastRun = null;
+            o.Scan = null;
             o.FindCaption = o.SaveCaption = o.LinkCaption = null;
             o.SeriesList = null;
             return base.OnOptionsSaving(o);
@@ -259,7 +271,7 @@ namespace SkipMark.Emby
             return new StatusItem(title, Say.It("Ready on ", "جاهز على ") + health.device, ItemStatus.Succeeded);
         }
 
-        private StatusItem LastRunState()
+        internal StatusItem LastRunState()
         {
             var title = Say.It("Last scan", "آخر فحص");
             var run = Summary.Load(Host.Resolve<IApplicationPaths>(), Host.Resolve<IJsonSerializer>());
@@ -271,6 +283,35 @@ namespace SkipMark.Emby
                 run.when, run.videos, run.marked, marked, run.fine, run.nothing, run.failed);
             if (run.cancelled) return new StatusItem(title, text + Say.It(" · stopped before the end", " · توقف قبل ما يخلص"), ItemStatus.Warning);
             return new StatusItem(title, text, run.failed > 0 ? ItemStatus.Warning : ItemStatus.Succeeded);
+        }
+
+        /// <summary>
+        /// Changes the lines about the scan on a settings page that is open. Emby's web client takes this message for the new state of the page and
+        /// fills in every choice it holds, so it holds none of them: what somebody has just changed and not saved yet must stay as it is.
+        /// </summary>
+        internal async Task Tell(bool over)
+        {
+            if (!opened) return;
+            await telling.WaitAsync().ConfigureAwait(false);        // one after the other, or an older line could come last
+            try
+            {
+                var page = (EditObjectContainer)new Options().CreateEditContainer();
+                var lines = new Dictionary<string, object> { [nameof(Options.Scan)] = Counter.Show() };
+                if (over) lines[nameof(Options.LastRun)] = LastRunState();
+                page.Object = lines;
+                page.DefaultObject = new Dictionary<string, object> { [nameof(Options.OnlySeries)] = "" };      // a list without any value would be emptied
+                // Emby waits until every device has taken it, also before it starts again. One that is asleep takes nothing: it is cut off, and comes back later.
+                using (var enough = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+                    await Host.Resolve<ISessionManager>().SendMessageToAdminSessions("UIPageInfoChanged", new PageNews { Caption = Name, EditObjectContainer = page }, enough.Token).ConfigureAwait(false);
+            }
+            catch (Exception e)          // the page shows it when it is opened again
+            {
+                Host.Resolve<ILogManager>().GetLogger(Name).Debug("SkipMark: {0}", e.Message);
+            }
+            finally
+            {
+                telling.Release();
+            }
         }
 
         private static List<EditorSelectOption> SeriesChoices(BaseItem[] all, string missing)
@@ -285,6 +326,17 @@ namespace SkipMark.Emby
 
         private static EditorSelectOption Choice(string value, string name) =>
             new EditorSelectOption { Value = value, Name = name, IsEnabled = true };
+    }
+
+    /// <summary>What Emby itself sends when a page changes. PageId and ViewId are the names it gives to the page of a BasePluginSimpleUI.</summary>
+    public class PageNews
+    {
+        public string PageId { get; set; } = "5d0c0b:Settings";
+        public string ViewId { get; set; } = "PluginOptionsPageView`1";
+        public string ViewType { get; set; } = "RegularPage";
+        public string Caption { get; set; }
+        public string[] Commands { get; set; } = Array.Empty<string>();
+        public EditObjectContainer EditObjectContainer { get; set; }
     }
 
     public class Segment
@@ -320,6 +372,13 @@ namespace SkipMark.Emby
         public bool skip_card { get; set; }
     }
 
+    /// <summary>Which of the videos the engine would answer at once.</summary>
+    public class Memory
+    {
+        public List<bool> known { get; set; }
+        public List<int> near { get; set; }
+    }
+
     /// <summary>What the last scan did, for the settings page.</summary>
     public class Summary
     {
@@ -352,6 +411,108 @@ namespace SkipMark.Emby
             when = DateTime.Now.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
             Directory.CreateDirectory(Path.GetDirectoryName(Place(paths)));
             File.WriteAllText(Place(paths), json.SerializeToString(this));
+        }
+    }
+
+    /// <summary>The scan that is running, as the settings page shows it: how many videos are done, and when the rest will be.</summary>
+    internal static class Counter
+    {
+        private static readonly TimeSpan Every = TimeSpan.FromSeconds(2);
+        private static volatile ScanClock running;
+        private static bool episodes;
+        private static CancellationTokenSource over;
+
+        /// <summary>A scan begins, and an open settings page follows it until Stop.</summary>
+        public static void Open()
+        {
+            over = new CancellationTokenSource();
+            var end = over.Token;
+            _ = Task.Run(() => Follow(end));
+        }
+
+        public static void Count(ScanClock clock, bool onlyEpisodes)
+        {
+            episodes = onlyEpisodes;
+            running = clock;
+        }
+
+        public static void Stop()
+        {
+            running = null;
+            over.Cancel();
+        }
+
+        /// <summary>One line with a bar while a scan runs, otherwise nothing.</summary>
+        public static GenericItemList Show()
+        {
+            var list = new GenericItemList();
+            var clock = running;
+            if (clock == null) return list;
+            var (done, all, left, blind) = clock.Look();
+            var what = episodes ? Say.It(all == 1 ? "episode" : "episodes", all % 100 >= 3 && all % 100 <= 10 ? "حلقات" : "حلقة") : Say.It(all == 1 ? "video" : "videos", "فيديو");
+            list.Add(new GenericListItem
+            {
+                StandardIcon = StandardIcons.Loading,
+                IconMode = ItemListIconMode.LargeRegular,
+                Status = ItemStatus.InProgress,
+                PrimaryText = string.Format(Say.It("Running now: {0} of {1} {2}", "شغّال الحين: {0} من {1} {2}"), done, all, what),
+                SecondaryText = blind ? null : left == null ? Say.It("Working out the time…", "نحسب الوقت…") : Rest(left.Value),
+                HasPercentage = true,
+                PercentComplete = all == 0 ? 0 : 100 * done / all
+            });
+            return list;
+        }
+
+        /// <summary>It is a guess, so it is rounded: a time that changes all the time is no help.</summary>
+        private static string Rest(double seconds)
+        {
+            if (seconds < 60) return Say.It("Less than a minute left", "باقي أقل من دقيقة");
+            var step = seconds < 10 * 60 ? 1 : seconds < 60 * 60 ? 5 : 10;
+            var minutes = step * (int)Math.Round(seconds / 60 / step, MidpointRounding.AwayFromZero);
+            var end = new DateTime((long)Math.Round((double)DateTime.Now.AddSeconds(seconds).Ticks / TimeSpan.TicksPerMinute / step) * TimeSpan.TicksPerMinute * step);
+            var parts = new List<string>();
+            if (minutes >= 60) parts.Add(Say.It(minutes / 60 == 1 ? "1 hour" : minutes / 60 + " hours", Arabic(minutes / 60, "ساعة", "ساعتين", "ساعات")));
+            if (minutes % 60 > 0) parts.Add(Say.It(minutes % 60 == 1 ? "1 minute" : minutes % 60 + " minutes", Arabic(minutes % 60, "دقيقة", "دقيقتين", "دقايق")));
+            var left = string.Format(Say.It("About {0} left", "باقي تقريبًا {0}"), string.Join(Say.It(" ", " و"), parts));
+            if (!KnowsTheTime) return left;
+            return left + string.Format(Say.It(" · done around {0}", " · يخلص حوالي {0}"),
+                end.ToString(end.Date == DateTime.Today ? "HH:mm" : "yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>A server in Docker that was not told its time zone has the time of Greenwich, and that is not the time on the wall.</summary>
+        private static bool KnowsTheTime => TimeZoneInfo.Local.BaseUtcOffset != TimeSpan.Zero || TimeZoneInfo.Local.SupportsDaylightSavingTime;
+
+        private static string Arabic(int n, string one, string two, string few) => n == 1 ? one : n == 2 ? two : n + " " + (n % 100 >= 3 && n % 100 <= 10 ? few : one);
+
+        /// <summary>
+        /// A settings page is being opened, and gets its line when it is there. The line is not in the page from the beginning: Emby keeps what was, and
+        /// shows that again to somebody who comes back after ten minutes.
+        /// </summary>
+        public static async Task Greet()
+        {
+            await Task.Delay(1000).ConfigureAwait(false);
+            if (running != null) await Plugin.Instance.Tell(false).ConfigureAwait(false);
+        }
+
+        /// <summary>Keeps an open settings page up to date until the scan is over, and then once more.</summary>
+        private static async Task Follow(CancellationToken end)
+        {
+            var (shown, same) = ("", 0);
+            for (var last = false; !last;)
+            {
+                try
+                {
+                    await Task.Delay(Every, end).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    last = true;
+                }
+                var now = string.Concat(Show().Select(l => l.PrimaryText + l.SecondaryText));
+                same = now == shown ? same + 1 : 0;
+                shown = now;
+                if (last || same % 3 == 0) await Plugin.Instance.Tell(last).ConfigureAwait(false);      // the same again for a page that lost its line
+            }
         }
     }
 
@@ -524,6 +685,7 @@ namespace SkipMark.Emby
         {
             var o = Plugin.Instance.Current;
             var run = new Summary { trial = !o.WriteMarkers };
+            Counter.Open();
             try
             {
                 await Scan(o, scope, run, cancel, progress).ConfigureAwait(false);
@@ -549,6 +711,7 @@ namespace SkipMark.Emby
                 {
                     log.Error("SkipMark: {0}", e.Message);
                 }
+                Counter.Stop();
             }
         }
 
@@ -584,17 +747,24 @@ namespace SkipMark.Emby
                     .ToList();
             }
 
+            var clock = new ScanClock(items.Select(i => (i is Episode ? Path.GetDirectoryName(i.Path) : null, i.Width > 2000)));
+            Counter.Count(clock, items.All(i => i is Episode));
+            _ = Task.Run(() => Survey(items, o, url, clock, cancel));
+
             int unreachable = 0, answered = 0;
-            var again = new List<BaseItem>();
+            var again = new List<int>();
             for (var n = 0; n < items.Count; n++)
             {
                 cancel.ThrowIfCancellationRequested();
                 progress.Report(100.0 * n / items.Count);
                 var item = items[n];
+                clock.Begin(n);
                 try
                 {
                     run.videos++;
-                    if (!await One(item, o, run, url, cancel).ConfigureAwait(false)) continue;
+                    var asked = await One(item, o, run, url, cancel).ConfigureAwait(false);
+                    clock.End(true);
+                    if (!asked) continue;
                     unreachable = 0;
                     answered++;
                 }
@@ -611,6 +781,7 @@ namespace SkipMark.Emby
                 catch (HttpRequestException e)
                 {
                     run.failed++;
+                    clock.End(false);
                     log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
                     if (++unreachable >= 3) throw new EngineGoneException(e.Message, e);
                 }
@@ -618,7 +789,8 @@ namespace SkipMark.Emby
                 {
                     run.failed++;
                     unreachable = 0;
-                    if (e is TryAgainException) again.Add(item);
+                    if (e is TryAgainException) again.Add(n);
+                    else clock.End(false);
                     log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
                     // Nothing works, for example because the engine cannot see the media folders: say so instead of failing thousands of files.
                     if (answered == 0 && run.failed >= 20)
@@ -631,17 +803,20 @@ namespace SkipMark.Emby
                 log.Info("SkipMark: once more for {0} videos that could not be finished", again.Count);
                 await Task.Delay(SecondTry, cancel).ConfigureAwait(false);
             }
-            foreach (var item in again)
+            foreach (var n in again)
             {
                 cancel.ThrowIfCancellationRequested();
+                clock.Begin(n);
                 try
                 {
-                    await One(item, o, run, url, cancel).ConfigureAwait(false);
+                    await One(items[n], o, run, url, cancel).ConfigureAwait(false);
+                    clock.End(true);
                     run.failed--;
                 }
                 catch (Exception e) when (!cancel.IsCancellationRequested)
                 {
-                    log.Error("SkipMark: {0}: {1}", item.Path, e.Message);
+                    clock.End(false);
+                    log.Error("SkipMark: {0}: {1}", items[n].Path, e.Message);
                     if (e is EngineGoneException) throw;
                 }
             }
@@ -654,24 +829,65 @@ namespace SkipMark.Emby
         /// <summary>One video from the question to the markers. False = it has all of them, so the engine was not asked.</summary>
         private async Task<bool> One(BaseItem item, Options o, Summary run, string url, CancellationToken cancel)
         {
-            var now = repository.GetChapters(item);
-            var wantIntro = o.Intros && item is Episode && (o.ReplaceExisting || !HasIntro(now));
-            var wantCredits = o.Credits && (o.ReplaceExisting || !HasCredits(now));
-            if (!wantIntro && !wantCredits)
+            var what = Question(item, o);
+            if (what == null)
             {
                 run.fine++;
                 return false;
             }
 
-            var found = await Ask(url, new Request { path = item.Path, intros = wantIntro, credits = wantCredits, skip_card = o.SkipCard }, cancel).ConfigureAwait(false);
+            var found = await Ask(url, what, cancel).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
-            var intro = wantIntro ? found.intro : null;
-            var credits = wantCredits ? found.credits : null;
+            var intro = what.intros ? found.intro : null;
+            var credits = what.credits ? found.credits : null;
             var applied = intro == null && credits == null ? null : Apply(item, intro, credits, o);
             if (applied == true) run.marked++;
             else if (applied == false) run.fine++;
             else run.nothing++;
             return true;
+        }
+
+        /// <summary>What the engine is asked about this video. Null = nothing, it has all its markers.</summary>
+        private Request Question(BaseItem item, Options o)
+        {
+            var now = repository.GetChapters(item);
+            var intros = o.Intros && item is Episode && (o.ReplaceExisting || !HasIntro(now));
+            var credits = o.Credits && (o.ReplaceExisting || !HasCredits(now));
+            return intros || credits ? new Request { path = item.Path, intros = intros, credits = credits, skip_card = o.SkipCard } : null;
+        }
+
+        /// <summary>Runs beside the scan and finds out which videos will take time: those the engine is asked about and does not remember.</summary>
+        private async Task Survey(List<BaseItem> items, Options o, string url, ScanClock clock, CancellationToken cancel)
+        {
+            const int AtOnce = 100;
+            try
+            {
+                for (var first = 0; first < items.Count; first += AtOnce)
+                {
+                    var places = new List<int>();
+                    var asked = new List<Request>();
+                    for (var n = first; n < items.Count && n < first + AtOnce; n++)
+                    {
+                        cancel.ThrowIfCancellationRequested();
+                        var what = Question(items[n], o);
+                        if (what == null)
+                        {
+                            clock.Learn(n, false);
+                            continue;
+                        }
+                        places.Add(n);
+                        asked.Add(what);
+                    }
+                    if (asked.Count == 0) continue;
+                    var answer = await Send<Memory>(url + "/known", asked, cancel).ConfigureAwait(false);
+                    for (var i = 0; i < places.Count; i++) clock.Learn(places[i], !answer.known[i], answer.near[i]);
+                }
+            }
+            catch (Exception e)          // an older engine, for example: then there is no time, only the count
+            {
+                clock.GiveUp();
+                if (!cancel.IsCancellationRequested) log.Info("SkipMark: no time left can be shown: {0}", e.Message);
+            }
         }
 
         private List<BaseItem> ScopedItems(Options o, AutoScope scope)
@@ -715,7 +931,7 @@ namespace SkipMark.Emby
             {
                 try
                 {
-                    return await AskOnce(url, what, cancel).ConfigureAwait(false);
+                    return await Send<Result>(url + "/analyze", what, cancel).ConfigureAwait(false);
                 }
                 catch (HttpRequestException e) when (n < 3 && !cancel.IsCancellationRequested)
                 {
@@ -747,15 +963,15 @@ namespace SkipMark.Emby
             return false;
         }
 
-        private async Task<Result> AskOnce(string url, Request what, CancellationToken cancel)
+        private async Task<T> Send<T>(string url, object what, CancellationToken cancel)
         {
             using (var body = new StringContent(json.SerializeToString(what), Encoding.UTF8, "application/json"))
-            using (var r = await EngineLink.Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false))
+            using (var r = await EngineLink.Http.PostAsync(url, body, cancel).ConfigureAwait(false))
             {
                 var text = await r.Content.ReadAsStringAsync().ConfigureAwait(false);
                 if ((int)r.StatusCode == 500) throw new TryAgainException("500 " + text);
                 if (!r.IsSuccessStatusCode) throw new InvalidOperationException((int)r.StatusCode + " " + text);
-                return json.DeserializeFromString<Result>(text);
+                return json.DeserializeFromString<T>(text);
             }
         }
 
@@ -840,6 +1056,7 @@ namespace SkipMark.Emby
 
         private readonly ILibraryManager library;
         private readonly ITaskManager tasks;
+        private readonly IHttpServer web;
         private readonly IJsonSerializer json;
         private readonly ILogger log;
         private readonly object gate = new object();
@@ -852,10 +1069,11 @@ namespace SkipMark.Emby
         private int givenBack;
         private bool disposed;
 
-        public NewMediaWatcher(ILibraryManager library, ITaskManager tasks, IJsonSerializer json, ILogManager logs)
+        public NewMediaWatcher(ILibraryManager library, ITaskManager tasks, IHttpServer web, IJsonSerializer json, ILogManager logs)
         {
             this.library = library;
             this.tasks = tasks;
+            this.web = web;
             this.json = json;
             log = logs.GetLogger("SkipMark");
         }
@@ -865,12 +1083,14 @@ namespace SkipMark.Emby
             Instance = this;
             library.ItemAdded += OnItemAdded;
             tasks.TaskCompleted += OnTaskCompleted;
+            web.WebSocketConnected += OnPageBack;
         }
 
         public void Dispose()
         {
             library.ItemAdded -= OnItemAdded;
             tasks.TaskCompleted -= OnTaskCompleted;
+            web.WebSocketConnected -= OnPageBack;
             Timer old;
             lock (gate)
             {
@@ -883,6 +1103,9 @@ namespace SkipMark.Emby
             }
             old?.Dispose();
         }
+
+        /// <summary>The scan may have come to its end while a settings page had no connection.</summary>
+        private static void OnPageBack(object sender, GenericEventArgs<IWebSocketConnection> e) => _ = Plugin.Instance?.Tell(true);
 
         private static bool Matches(BaseItem item, Options o)
         {

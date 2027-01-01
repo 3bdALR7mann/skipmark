@@ -1,10 +1,13 @@
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using Jellyfin.Data.Enums;
+using Jellyfin.Data.Events;
 using Jellyfin.Database.Implementations.Enums;
 using MediaBrowser.Common.Configuration;
 using MediaBrowser.Common.Plugins;
 using MediaBrowser.Controller;
+using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.Movies;
 using MediaBrowser.Controller.Entities.TV;
@@ -15,6 +18,7 @@ using MediaBrowser.Model;
 using MediaBrowser.Model.MediaSegments;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
+using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
@@ -71,13 +75,16 @@ public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
 
 public class Registrator : IPluginServiceRegistrator
 {
-    public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost) =>
+    public void RegisterServices(IServiceCollection serviceCollection, IServerApplicationHost applicationHost)
+    {
+        serviceCollection.AddSingleton<ScanProgress>();
         serviceCollection.AddSingleton<IMediaSegmentProvider, SkipMarkProvider>();
+    }
 }
 
 public record EngineStatus(bool Ok, bool Blocked, string? Problem, string? Problem_ar, string? Device);
 
-/// <summary>Tells the settings page whether the server (not the browser) can reach the engine.</summary>
+/// <summary>Tells the settings page whether the server (not the browser) can reach the engine, and how far the scan is.</summary>
 [ApiController]
 [Route("SkipMark")]
 [Authorize(Policy = "RequiresElevation")]
@@ -105,15 +112,195 @@ public class StatusController : ControllerBase
             return new EngineStatus(false, false, null, null, null);
         }
     }
+
+    [HttpGet("Progress")]
+    public ScanState Progress([FromServices] ScanProgress progress) => progress.Now();
+}
+
+/// <summary>All = 0: no scan is running. Left: seconds, or null as long as nobody can say. Blind: nobody ever will.</summary>
+public record ScanState(int Done, int All, bool Movies, double? Left, bool Blind);
+
+/// <summary>Which of the videos the engine would answer at once.</summary>
+public record Memory(bool[] Known, int[] Near);
+
+/// <summary>What the engine is asked about a video.</summary>
+public record Question(string path, bool intros, bool credits, bool skip_card)
+{
+    public static Question About(BaseItem item, PluginConfiguration o) => new(item.Path, o.Intros && item is Episode, o.Credits, o.SkipCard);
+}
+
+/// <summary>Follows Jellyfin's Media Segment Scan: how many of the videos it asks SkipMark about are done, and how long the rest takes.</summary>
+public sealed class ScanProgress
+{
+    private const string ScanKey = "TaskExtractMediaSegments";
+    private readonly ILibraryManager library;
+    private readonly ILogger<ScanProgress> log;
+    private volatile Scan? scan;
+
+    public ScanProgress(ITaskManager tasks, ILibraryManager library, ILogger<ScanProgress> log)
+    {
+        this.library = library;
+        this.log = log;
+        tasks.TaskExecuting += Start;
+        tasks.TaskCompleted += Stop;
+    }
+
+    public ScanState Now()
+    {
+        var running = scan;
+        // After a change of what to find, Jellyfin asks about other videos than the ones that were counted.
+        if (running == null || running.Wanted != Wanted(Plugin.Instance!.Configuration))
+        {
+            return new ScanState(0, 0, false, null, false);
+        }
+
+        var (done, all, left, blind) = running.Clock.Look();
+        return new ScanState(done, all, running.Movies, left, blind);
+    }
+
+    public void Begin(Guid video)
+    {
+        var running = scan;
+        if (running != null && running.Places.TryGetValue(video, out var n))
+        {
+            running.Clock.Begin(n);
+        }
+    }
+
+    public void End(bool answered) => scan?.Clock.End(answered);
+
+    /// <summary>The scan waits until this is done. It must never throw: the task would stay "running" until the server is started again.</summary>
+    private void Start(object? sender, GenericEventArgs<IScheduledTaskWorker> e)
+    {
+        try
+        {
+            if (e.Argument.ScheduledTask.Key != ScanKey)
+            {
+                return;
+            }
+
+            var o = Plugin.Instance!.Configuration;
+            var videos = Videos(o);
+            var places = new Dictionary<Guid, int>();
+            for (var n = 0; n < videos.Count; n++)
+            {
+                places[videos[n].Id] = n;
+            }
+
+            var clock = new ScanClock(videos.Select(v => (v is Episode ? Path.GetDirectoryName(v.Path) : null, v.Width > 2000)));
+            var running = new Scan(clock, places, videos.Any(v => v is Movie), Wanted(o));
+            scan = running;
+            _ = Task.Run(() => Survey(running, videos, o));
+        }
+        catch (Exception x)
+        {
+            log.LogWarning(x, "SkipMark: the videos of this scan could not be counted.");
+        }
+    }
+
+    private void Stop(object? sender, TaskCompletionEventArgs e)
+    {
+        if (e.Task.ScheduledTask.Key == ScanKey)
+        {
+            scan = null;
+        }
+    }
+
+    /// <summary>The same videos Jellyfin will ask SkipMark about.</summary>
+    private List<BaseItem> Videos(PluginConfiguration o)
+    {
+        var kinds = new List<BaseItemKind>();
+        if (o.Intros || o.Credits)
+        {
+            kinds.Add(BaseItemKind.Episode);
+        }
+
+        if (o.Movies && o.Credits)
+        {
+            kinds.Add(BaseItemKind.Movie);
+        }
+
+        if (kinds.Count == 0)
+        {
+            return [];                      // without any kind the library would return everything
+        }
+
+        var folders = new Dictionary<Guid, bool>();
+        bool On(BaseItem video)
+        {
+            var folder = video.ParentId.Equals(Guid.Empty) ? video.Id : video.ParentId;
+            return folders.TryGetValue(folder, out var on)
+                ? on
+                : folders[folder] = !library.GetLibraryOptions(video).DisabledMediaSegmentProviders.Contains("SkipMark", StringComparer.OrdinalIgnoreCase);
+        }
+
+        return library.GetItemList(new InternalItemsQuery
+        {
+            IncludeItemTypes = [.. kinds],
+            MediaTypes = [MediaType.Video],
+            IsVirtualItem = false,
+            IncludeOwnedItems = true,
+            Recursive = true,
+            DtoOptions = DtoOptions.StoredColumnsOnly,
+            SkipDeserialization = true
+        }).Where(v => v.IsFileProtocol && !string.IsNullOrEmpty(v.Path) && On(v)).ToList();
+    }
+
+    /// <summary>Runs beside the scan and finds out which videos will take time: those the engine does not remember.</summary>
+    private async Task Survey(Scan running, List<BaseItem> videos, PluginConfiguration o)
+    {
+        const int AtOnce = 100;
+        try
+        {
+            for (var first = 0; first < videos.Count && scan == running; first += AtOnce)
+            {
+                var places = new List<int>();
+                for (var n = first; n < videos.Count && n < first + AtOnce; n++)
+                {
+                    if (File.Exists(videos[n].Path))
+                    {
+                        places.Add(n);
+                    }
+                    else
+                    {
+                        running.Clock.Drop(n);      // Jellyfin does not ask about it either
+                    }
+                }
+
+                if (places.Count == 0)
+                {
+                    continue;
+                }
+
+                using var body = new StringContent(JsonSerializer.Serialize(places.Select(n => Question.About(videos[n], o))), Encoding.UTF8, "application/json");
+                using var reply = await SkipMarkProvider.Http.PostAsync(o.Url() + "/known", body).ConfigureAwait(false);
+                reply.EnsureSuccessStatusCode();
+                var answer = await reply.Content.ReadFromJsonAsync<Memory>().ConfigureAwait(false);
+                for (var i = 0; i < places.Count; i++)
+                {
+                    running.Clock.Learn(places[i], !answer!.Known[i], answer.Near[i]);
+                }
+            }
+        }
+        catch (Exception e)          // an older engine, for example: then there is no time, only the count
+        {
+            running.Clock.GiveUp();
+            log.LogInformation("SkipMark: no time left can be shown: {Reason}", e.Message);
+        }
+    }
+
+    private static (bool Intros, bool Credits, bool Movies) Wanted(PluginConfiguration o) => (o.Intros, o.Credits, o.Movies);
+
+    private sealed record Scan(ScanClock Clock, Dictionary<Guid, int> Places, bool Movies, (bool Intros, bool Credits, bool Movies) Wanted);
 }
 
 public record Segment(double Start, double End, string? Confidence, string? Method);
 
 public record Result(Segment? Intro, Segment? Credits);
 
-public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider> log) : IMediaSegmentProvider
+public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, ILogger<SkipMarkProvider> log) : IMediaSegmentProvider
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
+    internal static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
     private static readonly TimeSpan EngineWait = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan NoWait = TimeSpan.FromMinutes(5);
     private static long noWaitUntil;                  // waited for in vain: the rest of the library must not wait as long, one by one
@@ -128,6 +315,22 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
     public async Task<IReadOnlyList<MediaSegmentDto>> GetMediaSegments(
         MediaSegmentGenerationRequest request, CancellationToken cancellationToken)
     {
+        var answered = false;
+        progress.Begin(request.ItemId);
+        try
+        {
+            var found = await Find(request, cancellationToken).ConfigureAwait(false);
+            answered = true;
+            return found;
+        }
+        finally
+        {
+            progress.End(answered);
+        }
+    }
+
+    private async Task<IReadOnlyList<MediaSegmentDto>> Find(MediaSegmentGenerationRequest request, CancellationToken cancellationToken)
+    {
         var item = library.GetItemById(request.ItemId);
         if (string.IsNullOrEmpty(item?.Path))
         {
@@ -135,15 +338,14 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
         }
 
         var o = Plugin.Instance!.Configuration;
-        var wantIntro = o.Intros && item is Episode;
-        if (!wantIntro && !o.Credits)
+        var what = Question.About(item, o);
+        if (!what.intros && !what.credits)
         {
             return [];
         }
 
         // StringContent (not PostAsJsonAsync) so the request carries a Content-Length instead of being chunked.
-        using var body = new StringContent(
-            JsonSerializer.Serialize(new { path = item.Path, intros = wantIntro, credits = o.Credits, skip_card = o.SkipCard }), Encoding.UTF8, "application/json");
+        using var body = new StringContent(JsonSerializer.Serialize(what), Encoding.UTF8, "application/json");
         using var reply = await Send(o.Url(), body, cancellationToken).ConfigureAwait(false);
         if (!reply.IsSuccessStatusCode)
         {
@@ -156,7 +358,7 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
         var list = new List<MediaSegmentDto>();
         // Nothing outside the video, for example when the file was replaced after the last library scan.
         var length = item.RunTimeTicks is > 0 ? item.RunTimeTicks.Value / (double)TimeSpan.TicksPerSecond : double.MaxValue;
-        var credits = o.Credits ? found?.Credits : null;
+        var credits = what.credits ? found?.Credits : null;
         if (credits != null)
         {
             credits = credits with { End = Math.Min(credits.End, length) };
@@ -166,7 +368,7 @@ public class SkipMarkProvider(ILibraryManager library, ILogger<SkipMarkProvider>
             }
         }
 
-        var intro = wantIntro ? found?.Intro : null;
+        var intro = what.intros ? found?.Intro : null;
         if (intro != null && (intro.Start < 0 || intro.End <= intro.Start || intro.End >= length || (credits != null && intro.End > credits.Start)))
         {
             intro = null;

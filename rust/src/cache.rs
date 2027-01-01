@@ -55,9 +55,9 @@ pub struct Cache {
     folder: PathBuf,
 }
 
-/// The name of the file for an answer. part: "" = everything, "i" = only the opening, "c" = only the credits.
-fn key(path: &str, near: &[String], refine: bool, part: &str) -> String {
-    let mut text = format!("{VERSION}{}{part}", if refine { "r" } else { "" });
+/// What the names of the answers for a video are made from: the files that are read for them, as they are now.
+pub fn files(path: &str, near: &[String]) -> String {
+    let mut text = String::new();
     // A neighbour that was replaced or finished downloading asks for a new answer.
     for file in std::iter::once(path).chain(near.iter().map(String::as_str)) {
         text += &format!("|{file}");
@@ -65,7 +65,7 @@ fn key(path: &str, near: &[String], refine: bool, part: &str) -> String {
             text += &format!("|{}|{}", s.size, s.time);
         }
     }
-    hex(text.as_bytes())
+    text
 }
 
 impl Cache {
@@ -77,8 +77,19 @@ impl Cache {
         Cache { folder }
     }
 
-    pub fn answer_file(&self, path: &str, near: &[String], refine: bool, part: &str) -> PathBuf {
-        self.folder.join(format!("result-{}.json", key(path, near, refine, part)))
+    /// The file for an answer. part: "" = everything, "i" = only the opening, "c" = only the credits.
+    pub fn answer_file(&self, files: &str, refine: bool, part: &str) -> PathBuf {
+        self.file(VERSION, files, refine, part)
+    }
+
+    fn file(&self, version: u32, files: &str, refine: bool, part: &str) -> PathBuf {
+        let name = format!("{version}{}{part}{files}", if refine { "r" } else { "" });
+        self.folder.join(format!("result-{}.json", hex(name.as_bytes())))
+    }
+
+    /// Did this program, or one of the last versions before it, answer for these files? Then it has heard them, and that stays good.
+    pub fn has_heard(&self, files: &str, refine: bool, part: &str) -> bool {
+        (VERSION - 9..=VERSION).rev().any(|v| ["", part].iter().any(|part| self.file(v, files, refine, part).exists()))
     }
 
     /// The first of these answers that is there, unless somebody emptied it.
@@ -196,7 +207,7 @@ mod tests {
         fs::write(&film, "another").unwrap();
         cache.keep_sound(&film, before, 5, 10, &[4]);
         assert_eq!(cache.sound(&film, before, 5, 10), None);
-        let (all, first) = (cache.answer_file(&film, &[], true, ""), cache.answer_file(&film, &[], true, "i"));
+        let [all, first] = ["", "i"].map(|part| cache.answer_file(&files(&film, &[]), true, part));
         let answer = json::map([("file", film.as_str().into()), ("n", 0.5.into())]);
         cache.keep_answer(&answer, &first, &[]).unwrap();
         assert_eq!(cache.answer(&[&all, &first]), Some(answer.clone()));

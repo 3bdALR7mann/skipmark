@@ -1,4 +1,5 @@
-"""Asks the server in Python and the one in Rust the same things and compares every answer. Then the one in Rust falls twice.
+"""Asks the server in Python and the one in Rust the same things and compares every answer. Then the one in Rust starts again,
+says what it remembers, and falls twice.
 
 Usage: python server_check.py <skipmark-server.exe> <scratch folder> <folder with media>
 The media is what make_cases.py makes. Both servers get a cache and folders.txt of their own in the scratch folder, and ports that nobody uses.
@@ -161,6 +162,34 @@ def wait(side):
     print(f"{side} is there after {time.time() - begin:.1f} s", flush=True)
 
 
+def knows():
+    """Only the server in Rust: which videos it would answer at once, and whose neighbours it has not heard. What is refused takes no time either."""
+    other = os.path.join(os.path.dirname(EPISODE), "Sand City S01E03.mkv")
+    asked = [({"path": FILM}, True), ({"path": FILM, "force": True}, False), ({"path": EPISODE, "skip_card": True}, True), ({"path": other}, False),
+             ({"path": "/media/Film (2020).mkv"}, True), ({"path": "C:/nowhere/a.mkv"}, True), ({"path": "C:/a.txt"}, True), (5, True)]
+    head, _, body = talk(PORTS["rust"], request("POST", "/known", json.dumps([a for a, _ in asked]).encode())).partition(b"\r\n\r\n")
+    many = talk(PORTS["rust"], request("POST", "/known", json.dumps([{"path": "C:/nowhere/a.mkv"}] * 9000).encode()))      # more than /analyze takes
+    said = json.loads(body)
+    good = said["known"] == [k for _, k in asked] and len(said["near"]) == len(asked) and many.count(b"true") == 9000
+    good = good and not any(near for near, (_, known) in zip(said["near"], asked) if known)
+    good = good and b"\r\nConnection: close" in head               # or the plugins send the next question into a connection that ends
+    if not good:
+        print("DIFFERENT: what it remembers:", head, body, many[:200])
+    return good
+
+
+def hangs_up(host):
+    """Does the server close the connection, or does it wait for the caller to do so?"""
+    with socket.create_connection(("127.0.0.1", PORTS["rust"]), 0.5) as s:
+        s.sendall(request("GET", "/health", host=host))
+        try:
+            while s.recv(65536):
+                pass
+        except TimeoutError:
+            return False
+        return True
+
+
 def falls():
     """Only the server in Rust: it comes back and knows what it knew, and it ends when told to while it is not there to hear it."""
     port, server = PORTS["rust"], start("rust")
@@ -183,6 +212,8 @@ def falls():
         return time.time()
 
     first = here()
+    remembers = knows()
+    polite = hangs_up("127.0.0.1") and not hangs_up("host.docker.internal")
     answer = split(talk(port, analyze(FILM)), "rust")
     begin = fall(first)
     second = here(first)
@@ -194,9 +225,9 @@ def falls():
     told = subprocess.run([exe, "--port", str(port), "--stop"], capture_output=True, text=True)
     code = server.wait(20)
     print(f"it ends {time.time() - begin:.1f} s after --stop", flush=True)
-    good = same and answer[0] == "HTTP/1.0 200 OK" and (told.returncode, told.stdout.strip(), code) == (0, "engine stopped", 0)
+    good = remembers and polite and same and answer[0] == "HTTP/1.0 200 OK" and (told.returncode, told.stdout.strip(), code) == (0, "engine stopped", 0)
     if not good:
-        print("DIFFERENT: a server that falls:", same, answer[0], told, code)
+        print("DIFFERENT: a server that falls:", remembers, polite, same, answer[0], told, code)
     return good
 
 

@@ -88,14 +88,19 @@ pub fn reason(code: u16) -> &'static str {
     }
 }
 
-/// Sends an answer and closes the connection.
-pub fn answer(to: &mut TcpStream, code: u16, kind: &str, body: &str) -> io::Result<()> {
+/// Sends an answer and closes the connection. It has to say so: the plugins would send their next question into it before they notice.
+/// last: after the caller, if he does so within a second.
+pub fn answer(to: &mut TcpStream, code: u16, kind: &str, body: &str, last: bool) -> io::Result<()> {
     let head = format!(
-        "HTTP/1.0 {code} {}\r\nServer: SkipMark\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+        "HTTP/1.0 {code} {}\r\nServer: SkipMark\r\nConnection: close\r\nContent-Type: {kind}; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
         reason(code),
         body.len()
     );
     to.write_all((head + body).as_bytes())?;
+    if last {
+        to.set_read_timeout(Some(Duration::from_secs(1)))?;
+        _ = to.read(&mut [0]);
+    }
     to.shutdown(std::net::Shutdown::Write)
 }
 
@@ -132,9 +137,26 @@ pub fn ask(port: u16, method: &str, path: &str) -> io::Result<(u16, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::thread;
 
     fn read(text: &str) -> Option<Result<Request, Refusal>> {
         Request::read(&mut text.as_bytes())
+    }
+
+    #[test]
+    fn who_closes_the_connection() {
+        let here = TcpListener::bind("127.0.0.1:0").unwrap();
+        for last in [false, true] {
+            let mut caller = TcpStream::connect(here.local_addr().unwrap()).unwrap();
+            let mut to = here.accept().unwrap().0;
+            let server = thread::spawn(move || answer(&mut to, 200, "text/plain", "hello", last));
+            caller.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+            let mut heard = Vec::new();
+            assert_eq!((caller.read_to_end(&mut heard).is_err(), heard.ends_with(b"hello")), (last, true));
+            drop(caller);
+            server.join().unwrap().unwrap();
+        }
     }
 
     #[test]

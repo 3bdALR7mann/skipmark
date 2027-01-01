@@ -3,6 +3,9 @@
 //! GET  /         -> small status page for people
 //! GET  /health   -> the same facts as JSON
 //! POST /analyze  {"path": "...", "force": false, "intros": true, "credits": true, "skip_card": false}  -> same JSON as `skipmark --json`
+//! POST /known    [the same, once for every video]  -> {"known": [true, false], "near": [0, 2]}
+//!                 known: /analyze would answer at once. near: how long it would listen to the neighbours, 0 = not at all, 1 = they are on a
+//!                 solid state disk in this computer, 2 = long
 //! POST /stop     -> the engine ends itself
 //!
 //! Listens on 127.0.0.1 only. Docker Desktop containers reach it as host.docker.internal.
@@ -160,6 +163,14 @@ fn no_text(data: &[u8], e: std::str::Utf8Error) -> String {
     format!("'utf-8' codec can't decode {place}: {why}")
 }
 
+fn bad(why: impl std::fmt::Display) -> Reply {
+    error(400, format!("bad request: {why}"))
+}
+
+fn in_json(data: &[u8]) -> Result<Value, Reply> {
+    json::read(std::str::from_utf8(data).map_err(|e| bad(no_text(data, e)))?).map_err(bad)
+}
+
 impl Service {
     fn health(&self) -> Value {
         map([
@@ -195,14 +206,11 @@ impl Service {
     }
 
     /// The path and the wishes in a request, or why it is refused.
-    fn read(&self, data: &[u8]) -> Result<(String, Wish, bool), Reply> {
-        let bad = |why: String| error(400, format!("bad request: {why}"));
-        let text = std::str::from_utf8(data).map_err(|e| bad(no_text(data, e)))?;
-        let asked = json::read(text).map_err(bad)?;
-        let path = match &asked {
-            Value::Map(_) => asked.get("path").ok_or_else(|| bad("'path'".into()))?,
-            Value::List(_) => return Err(bad("list indices must be integers or slices, not str".into())),
-            Value::Text(_) => return Err(bad("string indices must be integers, not 'str'".into())),
+    fn read(&self, asked: &Value) -> Result<(String, Wish, bool), Reply> {
+        let path = match asked {
+            Value::Map(_) => asked.get("path").ok_or_else(|| bad("'path'"))?,
+            Value::List(_) => return Err(bad("list indices must be integers or slices, not str")),
+            Value::Text(_) => return Err(bad("string indices must be integers, not 'str'")),
             other => return Err(bad(format!("'{}' object is not subscriptable", kind(other)))),
         };
         let folders = [self.folders.clone(), folders()].concat();
@@ -228,6 +236,14 @@ impl Service {
             return Err((404, map([("error", help.into()), ("path", path.into())])));
         }
         Ok((path, wish, asked.get("skip_card") == Some(&Value::Bool(true))))
+    }
+
+    /// For somebody who wants to know beforehand how long many videos will take. What is refused takes no time either.
+    fn known(&self, all: &Value) -> Reply {
+        let Value::List(all) = all else { return bad("it takes a list") };
+        let knows = |asked| self.read(asked).map_or((true, 0), |(path, wish, _)| self.engine.knows(&path, wish));
+        let (known, near): (Vec<Value>, Vec<Value>) = all.iter().map(knows).map(|(known, near)| (known.into(), Value::Int(near))).unzip();
+        (200, map([("known", Value::List(known)), ("near", Value::List(near))]))
     }
 
     fn analyze(&self, path: &str, wish: Wish, skip_card: bool) -> Reply {
@@ -281,7 +297,7 @@ impl Service {
             Some(Ok(asked)) => asked,
             Some(Err((code, why))) => {
                 note(&format!("code {code}, message {why}"));
-                return self.reply(&mut to, "", error(code, why));
+                return self.reply(&mut to, "", false, error(code, why));
             }
             None => return,
         };
@@ -291,30 +307,41 @@ impl Service {
         let ask = (asked.method.as_str(), asked.path.as_str());
         let hosts = if ask == ("POST", "/stop") { &HOSTS[..2] } else { &HOSTS };
         let allowed = asked.header("origin").is_empty() && hosts.contains(&host);
+        // Docker Desktop keeps the number of a connection that ended on this side for a minute. A container does not know that, and the next
+        // question with this number would wait until the minute is over.
+        let last = host == HOSTS[2];
         let reply = match ask {
             ("GET" | "POST", _) if !allowed => error(403, "forbidden"),
             ("GET", "/health") => (200, self.health()),
             ("GET", "/") => {
                 note(&format!("\"{}\" 200 -", asked.line));
-                _ = answer(&mut to, 200, "text/html", &self.page());
+                _ = answer(&mut to, 200, "text/html", &self.page(), last);
                 return;
             }
             ("POST", "/stop") => {
-                self.reply(&mut to, &asked.line, (200, map([("ok", true.into())])));
+                self.reply(&mut to, &asked.line, last, (200, map([("ok", true.into())])));
                 thread::sleep(Duration::from_millis(200));
                 leave(0);
             }
-            ("POST", "/analyze") => {
+            ("POST", "/analyze" | "/known") => {
+                let is_one = ask.1 == "/analyze";
+                let most = if is_one { 1 << 16 } else { 1 << 20 };
                 let size: Result<i64, _> = Some(asked.header("content-length")).filter(|s| !s.is_empty()).unwrap_or("0").parse();
                 match size {
                     Err(_) => error(400, format!("bad request: invalid literal for int() with base 10: {}", quoted(asked.header("content-length")))),
-                    Ok(1..=65536) => {
+                    Ok(size) if (1..=most).contains(&size) => {
                         let mut data = Vec::new();
-                        if from.take(size.unwrap_or(0) as u64).read_to_end(&mut data).is_err() {
+                        if from.take(size as u64).read_to_end(&mut data).is_err() {
                             return; // too slow
                         }
-                        answer_first(false);
-                        self.read(&data).map_or_else(|refused| refused, |(path, wish, skip_card)| self.analyze(&path, wish, skip_card))
+                        let wanted = in_json(&data);
+                        if is_one {
+                            answer_first(false);
+                            let wanted = wanted.and_then(|wanted| self.read(&wanted));
+                            wanted.map_or_else(|refused| refused, |(path, wish, skip_card)| self.analyze(&path, wish, skip_card))
+                        } else {
+                            wanted.map_or_else(|refused| refused, |wanted| self.known(&wanted))
+                        }
                     }
                     Ok(_) => error(400, "bad request size"),
                 }
@@ -322,7 +349,7 @@ impl Service {
             ("GET" | "POST", _) => error(404, "not found"),
             (method, _) => error(501, format!("Unsupported method ({})", quoted(method))),
         };
-        self.reply(&mut to, &asked.line, reply);
+        self.reply(&mut to, &asked.line, last, reply);
     }
 
     /// A driver can hang, and then nobody would be served any more. It is better to fall: another engine takes over.
@@ -341,9 +368,9 @@ impl Service {
         }
     }
 
-    fn reply(&self, to: &mut TcpStream, line: &str, (code, body): Reply) {
+    fn reply(&self, to: &mut TcpStream, line: &str, last: bool, (code, body): Reply) {
         note(&format!("\"{line}\" {code} -"));
-        _ = answer(to, code, JSON, &body.line());
+        _ = answer(to, code, JSON, &body.line(), last);
     }
 }
 

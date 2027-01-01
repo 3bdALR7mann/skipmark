@@ -9,11 +9,16 @@
     #SkipMarkConfigPage h2 { margin: 2em 0 .6em; font-size: 1.15em; font-weight: 600; }
     #SkipMarkConfigPage .smRow { display: grid; grid-template-columns: 7em 1fr; gap: 0 1em; padding: .75em 0; border-top: 1px solid rgba(128, 128, 128, .3); }
     #SkipMarkConfigPage .smRow + .smRow { border-bottom: 1px solid rgba(128, 128, 128, .3); }
-    #SkipMarkConfigPage .smRow span:first-child { opacity: .7; }
+    #SkipMarkConfigPage .smRow > span:first-child { opacity: .7; }
     #SkipMarkConfigPage .smState::before { content: ""; display: inline-block; width: .65em; height: .65em; margin-inline-end: .6em; border-radius: 50%; background: #8a8a8a; }
     #SkipMarkConfigPage .smState[data-state=good]::before { background: #4fb87c; }
     #SkipMarkConfigPage .smState[data-state=warn]::before { background: #e8b45a; }
     #SkipMarkConfigPage .smState[data-state=bad]::before { background: #dc5f55; }
+    #SkipMarkConfigPage #smBar { appearance: none; display: block; width: 100%; height: .35em; margin: .7em 0 .5em; border: 0; border-radius: 1em; overflow: hidden; background: rgba(128, 128, 128, .35) !important; }
+    #SkipMarkConfigPage #smBar[hidden] { display: none; }
+    #SkipMarkConfigPage #smBar::-webkit-progress-bar { background: none; }
+    #SkipMarkConfigPage #smBar::-webkit-progress-value { background: #00a4dc; }
+    #SkipMarkConfigPage #smBar::-moz-progress-bar { background: #00a4dc; }
     #SkipMarkConfigPage .smCheck { margin: 0 0 1.1em; }
     #SkipMarkConfigPage .fieldDescription { margin: .25em 0 0; padding: 0; font-size: .92em; opacity: .75; }
     #SkipMarkConfigPage .smCheck .fieldDescription { margin: 0; padding-inline-start: 35px; }
@@ -32,7 +37,10 @@
       <p class="smLead" data-t="lead"></p>
 
       <div class="smRow"><span data-t="engine"></span><span id="smEngine" class="smState" role="status"></span></div>
-      <div class="smRow"><span data-t="scan"></span><span id="smScan" class="smState" role="status"></span></div>
+      <div class="smRow">
+        <span data-t="scan"></span>
+        <div><span id="smScan" class="smState" role="status"></span><progress id="smBar" hidden></progress><div id="smTime"></div></div>
+      </div>
 
       <h2 data-t="find"></h2>
       <div class="smCheck">
@@ -81,7 +89,9 @@
         url: 'عنوان المحرك', urlHelp: 'المحرك هو برنامج SkipMark اللي يقرا الفيديو. لا تغيّر العنوان إلا إذا Jellyfin في Docker، واكتب: http://host.docker.internal:8765',
         save: 'حفظ', start: 'احفظ وابدأ الفحص',
         checking: 'لحظة…', running: 'جاهز على ', noAnswer: 'ما يرد. شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية.',
-        never: 'ما اشتغل للحين', scanning: 'شغّال الحين: ', done: 'خلص: ', failed: 'ما كمل: ', noTask: 'ما لقينا مهمة Media Segment Scan',
+        never: 'ما اشتغل للحين', scanning: 'شغّال الحين: ', count: '{0} من {1} {2}', episode: ['حلقة', 'حلقة', 'حلقات'], video: ['فيديو', 'فيديو', 'فيديو'],
+        wait: 'نحسب الوقت…', soon: 'باقي أقل من دقيقة', left: 'باقي تقريبًا {0} · يخلص حوالي {1}', and: ' و', hour: ['ساعة', 'ساعتين', 'ساعات'], minute: ['دقيقة', 'دقيقتين', 'دقايق'],
+        done: 'خلص: ', failed: 'ما كمل: ', noTask: 'ما لقينا مهمة Media Segment Scan',
         saved: 'انحفظت الخيارات.', starting: 'يبدأ الحين…', badUrl: 'عنوان المحرك لازم يبدأ بـ http://', saveError: 'ما انحفظ. جرّب مرة ثانية.', startError: 'الخيارات انحفظت، بس الفحص ما بدأ. شغّله من المهام المجدولة: Media Segment Scan', error: 'ما قدرنا نقرا الحالة. حدّث الصفحة.'
       } : {
         lead: 'Finds where the opening and the end credits begin, so the skip button shows up on time. Everything runs on your own computer.',
@@ -93,7 +103,9 @@
         url: 'Engine address', urlHelp: 'The engine is the SkipMark program that reads the videos. Change this only when Jellyfin runs in Docker: http://host.docker.internal:8765',
         save: 'Save', start: 'Save and start the scan',
         checking: 'One moment…', running: 'Ready on ', noAnswer: 'No answer. Start SkipMark from the Start menu, then open this page again.',
-        never: 'Not yet', scanning: 'Running now: ', done: 'Finished: ', failed: 'Did not finish: ', noTask: 'The task Media Segment Scan was not found',
+        never: 'Not yet', scanning: 'Running now: ', count: '{0} of {1} {2}', episode: ['episode', 'episodes', 'episodes'], video: ['video', 'videos', 'videos'],
+        wait: 'Working out the time…', soon: 'Less than a minute left', left: 'About {0} left · done around {1}', and: ' ', hour: ['hour', 'hours', 'hours'], minute: ['minute', 'minutes', 'minutes'],
+        done: 'Finished: ', failed: 'Did not finish: ', noTask: 'The task Media Segment Scan was not found',
         saved: 'Your choices are saved.', starting: 'Starting…', badUrl: 'The engine address must begin with http://', saveError: 'Not saved. Please try again.', startError: 'Your choices are saved, but the scan did not start. Start it from Scheduled Tasks: Media Segment Scan', error: 'The state could not be read. Reload the page.'
       };
       var timer = null, open = false;
@@ -124,6 +136,39 @@
         });
       }
 
+      function put(text, parts) { return text.replace(/\{(\d)\}/g, function (all, n) { return parts[n]; }); }
+
+      // Arabic has a form of its own for two, and after ten the word stands alone again
+      function form(n, word) { return word[arabic ? (n === 2 ? 1 : n % 100 >= 3 && n % 100 <= 10 ? 2 : 0) : (n === 1 ? 0 : 1)]; }
+      function much(n, word) { return arabic && n < 3 ? form(n, word) : n + ' ' + form(n, word); }
+
+      // It is a guess, so it is rounded: a time that changes all the time is no help.
+      function rest(left) {
+        if (left < 60) return words.soon;
+        var step = left < 600 ? 1 : left < 3600 ? 5 : 10, minutes = step * Math.round(left / 60 / step), parts = [];
+        var end = new Date(Math.round((Date.now() + left * 1000) / 60000 / step) * 60000 * step);
+        var how = { hour: 'numeric', minute: '2-digit' };
+        if (end.toDateString() !== new Date().toDateString()) how = { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit' };
+        if (minutes >= 60) parts.push(much(Math.floor(minutes / 60), words.hour));
+        if (minutes % 60) parts.push(much(minutes % 60, words.minute));
+        return put(words.left, [parts.join(words.and), end.toLocaleString(arabic ? 'ar-u-nu-latn' : undefined, how)]);
+      }
+
+      // p: what the plugin has counted, or nothing. Then Jellyfin's own percentage has to do.
+      function showCount(percent, p) {
+        var bar = page.querySelector('#smBar'), counted = !!(p && p.All);
+        state('#smScan', 'warn', words.scanning + (counted ? put(words.count, [p.Done, p.All, form(p.All, p.Movies ? words.video : words.episode)]) : Math.floor(percent || 0) + '%'));
+        bar.max = counted ? p.All : 100;
+        bar.value = counted ? p.Done : percent || 0;
+        bar.hidden = false;
+        page.querySelector('#smTime').textContent = !counted || p.Blind ? '' : p.Left == null ? words.wait : rest(p.Left);
+      }
+
+      function hideCount() {
+        page.querySelector('#smBar').hidden = true;
+        page.querySelector('#smTime').textContent = '';
+      }
+
       function later(work, ms) { clearTimeout(timer); if (open) timer = setTimeout(work, ms); }
 
       // before: start time of the run that was there when a new one was asked for
@@ -131,11 +176,15 @@
         clearTimeout(timer);
         return findTask().then(function (t) {
           var last = t && t.LastExecutionResult;
+          if (t && t.State !== 'Idle') {
+            return ApiClient.getJSON(ApiClient.getUrl('SkipMark/Progress')).then(null, function () { }).then(function (p) {
+              showCount(t.CurrentProgressPercentage, p);
+              later(showScan, 3000);
+            });
+          }
+          hideCount();
           if (!t) state('#smScan', 'bad', words.noTask);
-          else if (t.State !== 'Idle') {
-            state('#smScan', 'warn', words.scanning + Math.floor(t.CurrentProgressPercentage || 0) + '%');
-            later(showScan, 3000);
-          } else if (tries > 0 && (last ? last.StartTimeUtc : '') === before) {
+          else if (tries > 0 && (last ? last.StartTimeUtc : '') === before) {
             state('#smScan', 'warn', words.starting);
             later(function () { showScan(before, tries - 1); }, 1500);
           } else if (tries === 0 && (last ? last.StartTimeUtc : '') === before) state('#smScan', 'bad', words.startError);
@@ -144,7 +193,10 @@
             var good = last.Status === 'Completed';
             state('#smScan', good ? 'good' : 'bad', (good ? words.done : words.failed) + new Date(last.EndTimeUtc).toLocaleString(arabic ? 'ar-u-nu-latn' : undefined));
           }
-        }, function () { state('#smScan', 'bad', words.error); });
+        }, function () {
+          hideCount();
+          state('#smScan', 'bad', words.error);
+        });
       }
 
       function save() {

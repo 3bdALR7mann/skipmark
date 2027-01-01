@@ -2,7 +2,7 @@
 //!
 //! Episodes: compares the file with its neighbours in the same folder/season (repeated audio) and reads the picture.
 //! Single videos and films: end credits only, from the picture.
-use crate::cache::{Cache, stamp};
+use crate::cache::{Cache, files, stamp};
 use crate::credits::{Ends, Music, find_credits, foresee, refined_credits};
 use crate::crew;
 use crate::films::{Answer, Fault, Films, Found, More};
@@ -19,7 +19,7 @@ use crate::plex::windows;
 use crate::pool;
 use crate::shared::Heard;
 use crate::slides::late_rows;
-use crate::sys::{moved, survive};
+use crate::sys::{drive, moved, survive};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -68,6 +68,8 @@ pub struct Engine {
 struct Places {
     /// The neighbours to compare with.
     near: Vec<String>,
+    /// What the names of the files below are made from.
+    files: String,
     /// The file of the complete answer.
     full: PathBuf,
     /// The file of this one.
@@ -182,19 +184,34 @@ impl Engine {
         if !wanted {
             trouble.clear();
         }
-        let [full, first, last] = ["", "i", "c"].map(|part| self.cache.answer_file(path, &near, wish.refine, part));
+        let files = files(path, &near);
+        let [full, first, last] = ["", "i", "c"].map(|part| self.cache.answer_file(&files, wish.refine, part));
         let (store, older) = if wish.intros && wish.credits {
             (full.clone(), vec![first, last])
         } else {
             (if wish.intros { first } else { last }, if wish.force { vec![full.clone()] } else { Vec::new() })
         };
-        Places { near: if wanted { near } else { Vec::new() }, full, store, older }
+        Places { near: if wanted { near } else { Vec::new() }, files, full, store, older }
+    }
+
+    fn known(&self, places: &Places, wish: Wish) -> Option<Value> {
+        if wish.force { None } else { self.cache.answer(&[&places.full, &places.store]) }
+    }
+
+    /// Would `analyze` answer from memory? If not, how long would it listen to the neighbours: 0 = not at all, 1 = they are on a quick
+    /// disk, 2 = long.
+    pub fn knows(&self, path: &str, wish: Wish) -> (bool, i64) {
+        let path = absolute(path);
+        let places = self.places(&path, wish, &mut Vec::new());
+        let is_known = self.known(&places, wish).is_some();
+        let part = if wish.credits { if wish.intros { "" } else { "c" } } else { "i" };
+        let is_quiet = is_known || places.near.is_empty() || self.cache.has_heard(&places.files, wish.refine, part);
+        (is_known, if is_quiet { 0 } else { 2 - i64::from(drive(path.as_ref()).quick) })
     }
 
     pub fn analyze(&self, path: &str, wish: Wish) -> Result<Value, Failure> {
         let path = absolute(path);
-        let known = |p: &Places| if wish.force { None } else { self.cache.answer(&[&p.full, &p.store]) };
-        if let Some(answer) = known(&self.places(&path, wish, &mut Vec::new())) {
+        if let Some(answer) = self.known(&self.places(&path, wish, &mut Vec::new()), wish) {
             return Ok(answer);
         }
         let _one = lock(&self.one);
@@ -202,7 +219,7 @@ impl Engine {
         // The wait can be long: a file may have changed, or was asked for twice.
         let mut trouble = Vec::new();
         let places = self.places(&path, wish, &mut trouble);
-        if let Some(answer) = known(&places) {
+        if let Some(answer) = self.known(&places, wish) {
             return Ok(answer);
         }
         moved();
@@ -359,6 +376,35 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Places as Files;
+    use std::fs;
+
+    #[test]
+    fn it_says_what_it_remembers() {
+        let folder = std::env::temp_dir().join(format!("skipmark-knows-{}", std::process::id()));
+        let season = folder.join("Show").join("Season 01");
+        fs::create_dir_all(&season).unwrap();
+        let films = [1, 2, 3].map(|n| season.join(format!("Show S01E0{n}.mkv")).to_string_lossy().into_owned());
+        films.iter().for_each(|film| fs::write(film, "no film").unwrap());
+        let engine = Engine::new(Cache::at(folder.join("cache")), Model::start(Files { model: PathBuf::new(), library: PathBuf::new() }));
+        let both = Wish { force: false, intros: true, credits: true, refine: true };
+        let opening = Wish { credits: false, ..both };
+        let known = |wish| films.each_ref().map(|film| engine.knows(film, wish).0);
+        let listens = |wish| films.each_ref().map(|film| engine.knows(film, wish).1 > 0);
+        assert_eq!((known(both), listens(both)), ([false; 3], [true; 3]));
+        let keep = |wish| engine.cache.keep_answer(&map([("duration", 1.0.into())]), &engine.places(&films[1], wish, &mut Vec::new()).store, &[]);
+        keep(opening).unwrap();
+        assert_eq!((known(opening), known(both)), ([false, true, false], [false; 3]));
+        // The opening has to do with the beginning of the neighbours only. What was heard is not heard again.
+        assert_eq!((listens(opening), listens(both)), ([true, false, true], [true; 3]));
+        assert_eq!(listens(Wish { intros: false, refine: false, ..both }), [false; 3]);
+        keep(both).unwrap();
+        assert_eq!((known(opening), known(both), known(Wish { force: true, ..both })), ([false, true, false], [false, true, false], [false; 3]));
+        // A new episode is a neighbour that was not compared.
+        fs::write(season.join("Show S01E04.mkv"), "no film").unwrap();
+        assert_eq!(known(both), [false; 3]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn a_mistake_costs_its_own_part_only() {
