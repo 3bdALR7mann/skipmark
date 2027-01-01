@@ -1,6 +1,6 @@
 """Build SkipMark-Setup.exe on Windows.
 
-Usage: python installer/build.py --version 0.6.0 --plugins <folder with both SkipMark DLLs>
+Usage: python installer/build.py --version 0.7.0 --plugins <folder with both SkipMark DLLs>
 The engine comes first: bash rust/native/build.sh, then cargo build --release --manifest-path rust/Cargo.toml (--engine and --licenses if
 that was done elsewhere). Downloads ONNX Runtime, DirectML, the Visual C++ runtime and the Inno Setup compiler once, and checks them by
 fingerprint.
