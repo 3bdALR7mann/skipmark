@@ -28,9 +28,10 @@ namespace SkipMark.Jellyfin;
 
 public class PluginConfiguration : BasePluginConfiguration
 {
-    public const string DefaultUrl = "http://127.0.0.1:8765";
+    private string engineUrl = string.Empty;
 
-    public string EngineUrl { get; set; } = DefaultUrl;
+    /// <summary>Empty: SkipMark finds the engine by itself.</summary>
+    public string EngineUrl { get => engineUrl; set => engineUrl = EngineFinder.Written(value); }
 
     public bool Intros { get; set; } = true;
 
@@ -43,17 +44,12 @@ public class PluginConfiguration : BasePluginConfiguration
     /// <summary>How much of the computer the engine takes: full, medium or low.</summary>
     public string Power { get; set; } = "full";
 
-    public string Url()
-    {
-        var url = (EngineUrl ?? "").Trim().TrimEnd('/');
-        return url.Length == 0 ? DefaultUrl : url;
-    }
-
     public static bool ValidUrl(string url) =>
-        Uri.TryCreate(url, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
-        && !string.IsNullOrEmpty(uri.Host)
-        && string.IsNullOrEmpty(uri.UserInfo);
+        url.Length == 0
+        || (Uri.TryCreate(url, UriKind.Absolute, out var uri)
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && !string.IsNullOrEmpty(uri.Host)
+            && string.IsNullOrEmpty(uri.UserInfo));
 }
 
 public class Plugin : BasePlugin<PluginConfiguration>, IHasWebPages
@@ -87,34 +83,42 @@ public class Registrator : IPluginServiceRegistrator
 
 public record EngineStatus(bool Ok, bool Blocked, string? Problem, string? Problem_ar, string? Device);
 
+/// <summary>The engine, wherever it is.</summary>
+internal static class Engine
+{
+    public static readonly HttpClient Http = new() { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
+
+    /// <summary>Its address and what it says about itself. Null: nothing usable answers.</summary>
+    public static async Task<(string Url, EngineStatus Answer)?> Find(PluginConfiguration o, CancellationToken cancel) =>
+        PluginConfiguration.ValidUrl(o.EngineUrl) ? await EngineFinder.Find(o.EngineUrl, Check, cancel).ConfigureAwait(false) : null;
+
+    /// <summary>The address for a question. It is only looked for when nobody knows it yet.</summary>
+    public static async Task<string> Address(PluginConfiguration o, CancellationToken cancel) =>
+        EngineFinder.Known(o.EngineUrl) ?? (await Find(o, cancel).ConfigureAwait(false))?.Url ?? throw new HttpRequestException("The engine was not found.");
+
+    private static async Task<EngineStatus?> Check(string url, CancellationToken cancel)
+    {
+        try
+        {
+            var status = await Http.GetFromJsonAsync<EngineStatus>(url + "/health", cancel).ConfigureAwait(false);
+            return status is { Ok: true } ? status : null;
+        }
+        catch (Exception)          // whatever it is, no engine can be used there
+        {
+            return null;
+        }
+    }
+}
+
 /// <summary>Tells the settings page whether the server (not the browser) can reach the engine, and how far the scan is.</summary>
 [ApiController]
 [Route("SkipMark")]
 [Authorize(Policy = "RequiresElevation")]
 public class StatusController : ControllerBase
 {
-    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(4) };
-
     [HttpGet("Status")]
-    public async Task<ActionResult<EngineStatus>> Status(CancellationToken cancel)
-    {
-        var url = Plugin.Instance?.Configuration.Url() ?? PluginConfiguration.DefaultUrl;
-        if (!PluginConfiguration.ValidUrl(url))
-        {
-            return new EngineStatus(false, false, null, null, null);
-        }
-
-        try
-        {
-            return await Http.GetFromJsonAsync<EngineStatus>(url + "/health", cancel)
-                .ConfigureAwait(false) ?? new EngineStatus(false, false, null, null, null);
-        }
-        catch (Exception e) when (e is HttpRequestException or JsonException or InvalidOperationException or UriFormatException
-                                  || (e is OperationCanceledException && !cancel.IsCancellationRequested))
-        {
-            return new EngineStatus(false, false, null, null, null);
-        }
-    }
+    public async Task<ActionResult<EngineStatus>> Status(CancellationToken cancel) =>
+        (await Engine.Find(Plugin.Instance!.Configuration, cancel).ConfigureAwait(false))?.Answer ?? new EngineStatus(false, false, null, null, null);
 
     [HttpGet("Progress")]
     public ScanState Progress([FromServices] ScanProgress progress) => progress.Now();
@@ -255,6 +259,7 @@ public sealed class ScanProgress
         const int AtOnce = 100;
         try
         {
+            var url = await Engine.Address(o, CancellationToken.None).ConfigureAwait(false);
             for (var first = 0; first < videos.Count && scan == running; first += AtOnce)
             {
                 var places = new List<int>();
@@ -276,7 +281,7 @@ public sealed class ScanProgress
                 }
 
                 using var body = new StringContent(JsonSerializer.Serialize(places.Select(n => Question.About(videos[n], o))), Encoding.UTF8, "application/json");
-                using var reply = await SkipMarkProvider.Http.PostAsync(o.Url() + "/known", body).ConfigureAwait(false);
+                using var reply = await Engine.Http.PostAsync(url + "/known", body).ConfigureAwait(false);
                 reply.EnsureSuccessStatusCode();
                 var answer = await reply.Content.ReadFromJsonAsync<Memory>().ConfigureAwait(false);
                 for (var i = 0; i < places.Count; i++)
@@ -303,7 +308,6 @@ public record Result(Segment? Intro, Segment? Credits);
 
 public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, ILogger<SkipMarkProvider> log) : IMediaSegmentProvider
 {
-    internal static readonly HttpClient Http = new() { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
     private static readonly TimeSpan EngineWait = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan NoWait = TimeSpan.FromMinutes(5);
     private static long noWaitUntil;                  // waited for in vain: the rest of the library must not wait as long, one by one
@@ -349,7 +353,7 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
 
         // StringContent (not PostAsJsonAsync) so the request carries a Content-Length instead of being chunked.
         using var body = new StringContent(JsonSerializer.Serialize(what), Encoding.UTF8, "application/json");
-        using var reply = await Send(o.Url(), body, cancellationToken).ConfigureAwait(false);
+        using var reply = await Send(o, body, cancellationToken).ConfigureAwait(false);
         if (!reply.IsSuccessStatusCode)
         {
             // Throwing (not returning an empty list) keeps "engine failed" distinct from "nothing found".
@@ -391,11 +395,11 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
         return list;
     }
 
-    private async Task<HttpResponseMessage> Send(string url, HttpContent body, CancellationToken cancel)
+    private async Task<HttpResponseMessage> Send(PluginConfiguration o, HttpContent body, CancellationToken cancel)
     {
-        if (!PluginConfiguration.ValidUrl(url))
+        if (!PluginConfiguration.ValidUrl(o.EngineUrl))
         {
-            throw new HttpRequestException($"The SkipMark engine address is not valid: {url}");
+            throw new HttpRequestException($"The SkipMark engine address is not valid: {o.EngineUrl}");
         }
 
         // A connection that breaks off is no answer: ask again as soon as the engine is there, three times in all.
@@ -403,7 +407,7 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
         {
             try
             {
-                var reply = await Http.PostAsync(url + "/analyze", body, cancel).ConfigureAwait(false);
+                var reply = await Engine.Http.PostAsync(await Engine.Address(o, cancel).ConfigureAwait(false) + "/analyze", body, cancel).ConfigureAwait(false);
                 Volatile.Write(ref noWaitUntil, 0);
                 return reply;
             }
@@ -412,7 +416,7 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
                 if (n < 3 && Environment.TickCount64 >= Volatile.Read(ref noWaitUntil))
                 {
                     log.LogWarning("SkipMark: {Reason} Asking again.", e.Message);
-                    if (await EngineBack(url, cancel).ConfigureAwait(false))
+                    if (await EngineBack(o, cancel).ConfigureAwait(false))
                     {
                         continue;
                     }
@@ -420,31 +424,28 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
                     Volatile.Write(ref noWaitUntil, Environment.TickCount64 + (long)NoWait.TotalMilliseconds);
                 }
 
-                throw new HttpRequestException($"The SkipMark engine does not answer at {url}. Start SkipMark on that computer, then run the scan again.", e);
+                throw new HttpRequestException(
+                    o.EngineUrl.Length == 0
+                        ? "The SkipMark engine was not found. Start SkipMark on this computer, then run the scan again."
+                        : $"The SkipMark engine does not answer at {o.EngineUrl}. Start SkipMark on that computer, then run the scan again.",
+                    e);
             }
         }
     }
 
-    private static async Task<bool> EngineBack(string url, CancellationToken cancel)
+    private static async Task<bool> EngineBack(PluginConfiguration o, CancellationToken cancel)
     {
         var clock = System.Diagnostics.Stopwatch.StartNew();
         do
         {
             await Task.Delay(TimeSpan.FromSeconds(2), cancel).ConfigureAwait(false);
-            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            limit.CancelAfter(TimeSpan.FromSeconds(5));
-            try
+            var found = await Engine.Find(o, cancel).ConfigureAwait(false);
+            if (found != null)
             {
-                var health = await Http.GetFromJsonAsync<EngineStatus>(url + "/health", limit.Token).ConfigureAwait(false);
-                if (health is { Ok: true })
-                {
-                    return !health.Blocked;
-                }
+                return !found.Value.Answer.Blocked;
             }
-            catch (Exception e) when (e is HttpRequestException or JsonException || (e is OperationCanceledException && !cancel.IsCancellationRequested))
-            {
-                cancel.ThrowIfCancellationRequested();
-            }
+
+            cancel.ThrowIfCancellationRequested();
         }
         while (clock.Elapsed < EngineWait);
         return false;

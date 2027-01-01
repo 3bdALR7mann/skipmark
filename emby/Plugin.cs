@@ -85,7 +85,7 @@ namespace SkipMark.Emby
 
     public class Options : EditableOptionsBase
     {
-        public const string DefaultUrl = "http://127.0.0.1:8765";
+        private string engineUrl = "";
 
         public override string EditorTitle => "SkipMark";
 
@@ -160,16 +160,10 @@ namespace SkipMark.Emby
         [SelectItemsSource(nameof(Powers))]
         public string Power { get; set; } = "full";
 
-        [Title("Engine address", "عنوان المحرك")]
-        [Help("The engine is the SkipMark program that reads the videos. Change this only when Emby runs in Docker: http://host.docker.internal:8765",
-            "المحرك هو برنامج SkipMark اللي يقرا الفيديو. لا تغيّر العنوان إلا إذا Emby في Docker، واكتب: http://host.docker.internal:8765")]
-        public string EngineUrl { get; set; } = DefaultUrl;
-
-        public string Url()
-        {
-            var url = (EngineUrl ?? "").Trim().TrimEnd('/');
-            return url.Length == 0 ? DefaultUrl : url;
-        }
+        [Title("Address (optional)", "العنوان (اختياري)")]
+        [Help("Leave it empty and SkipMark finds the engine by itself, also when Emby runs in Docker. Only an engine on another port or behind another address needs it.",
+            "اتركه فاضي وSkipMark يلقى المحرك لحاله، حتى لو Emby في Docker. ما تحتاجه إلا إذا المحرك على منفذ ثاني أو عنوان ثاني.")]
+        public string EngineUrl { get => engineUrl; set => engineUrl = EngineFinder.Written(value); }
 
         public static bool ValidUrl(string raw)
         {
@@ -226,7 +220,7 @@ namespace SkipMark.Emby
         protected override Options OnBeforeShowUI(Options o)
         {
             opened = true;
-            o.Engine = EngineState(o.Url());
+            o.Engine = EngineState(o);
             o.LastRun = LastRunState();
             o.Scan = new GenericItemList();     // see Counter.Greet
             o.FindCaption = new CaptionItem(Say.It("What to find", "وش يكتشف"));
@@ -249,7 +243,6 @@ namespace SkipMark.Emby
         {
             start = o.StartAfterSave;
             o.StartAfterSave = false;
-            o.EngineUrl = o.Url();
             o.Engine = o.LastRun = null;
             o.Scan = null;
             o.FindCaption = o.SaveCaption = o.EngineCaption = null;
@@ -267,18 +260,14 @@ namespace SkipMark.Emby
             tasks.CancelIfRunningAndQueue<DetectTask>();
         }
 
-        private StatusItem EngineState(string url)
+        private StatusItem EngineState(Options o)
         {
             var title = Say.It("Engine", "المحرك");
-            var health = Task.Run(async () =>
-            {
-                using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
-                    return await EngineLink.Check(url, Host.Resolve<IJsonSerializer>(), limit.Token).ConfigureAwait(false);
-            }).GetAwaiter().GetResult();
+            var health = Task.Run(() => EngineLink.Find(o, Host.Resolve<IJsonSerializer>(), CancellationToken.None)).GetAwaiter().GetResult()?.Answer;
 
             if (health == null)
-                return new StatusItem(title, Say.It("No answer at " + url + ". Start SkipMark from the Start menu, then open this page again.",
-                    "ما يرد على " + url + ". شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية."), ItemStatus.Failed);
+                return new StatusItem(title, (o.EngineUrl.Length == 0 ? Say.It("Not found.", "ما لقيناه.") : Say.It("No answer at " + o.EngineUrl + ".", "ما يرد على " + o.EngineUrl + ".")) +
+                    Say.It(" Start SkipMark from the Start menu, then open this page again.", " شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية."), ItemStatus.Failed);
             if (!string.IsNullOrEmpty(health.problem))
                 return new StatusItem(title, health.Why(), health.blocked ? ItemStatus.Failed : ItemStatus.Warning);
             return new StatusItem(title, Say.It("Ready on ", "جاهز على ") + health.device, ItemStatus.Succeeded);
@@ -553,8 +542,12 @@ namespace SkipMark.Emby
     {
         public static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
 
+        /// <summary>Where the engine is, and its own report. Null: nothing usable answers, and trouble gets the reasons.</summary>
+        internal static Task<(string Url, Health Answer)?> Find(Options o, IJsonSerializer json, CancellationToken cancel, List<string> trouble = null) =>
+            EngineFinder.Find(o.EngineUrl, (url, enough) => Check(url, json, enough, trouble), cancel);
+
         /// <summary>The engine's own report, or null when nothing usable answers.</summary>
-        public static async Task<Health> Check(string url, IJsonSerializer json, CancellationToken cancel, ILogger log = null)
+        internal static async Task<Health> Check(string url, IJsonSerializer json, CancellationToken cancel, List<string> trouble = null)
         {
             try
             {
@@ -567,7 +560,8 @@ namespace SkipMark.Emby
             }
             catch (Exception e)
             {
-                log?.Error("SkipMark: {0}: {1}", url, e.Message);
+                if (trouble != null)
+                    lock (trouble) trouble.Add(url + ": " + e.Message);
                 return null;
             }
         }
@@ -731,8 +725,7 @@ namespace SkipMark.Emby
 
         private async Task Scan(Options o, AutoScope scope, Summary run, CancellationToken cancel, IProgress<double> progress)
         {
-            var url = o.Url();
-            await CheckEngine(url, cancel).ConfigureAwait(false);   // not usable: fail the task visibly, touch nothing
+            var url = await FindEngine(o, cancel).ConfigureAwait(false);    // not usable: fail the task visibly, touch nothing
 
             List<BaseItem> items;
             if (scope != null)
@@ -928,15 +921,24 @@ namespace SkipMark.Emby
                 .ToList();
         }
 
-        private async Task CheckEngine(string url, CancellationToken cancel)
+        private async Task<string> FindEngine(Options o, CancellationToken cancel)
         {
-            var health = await EngineLink.Check(url, json, cancel, log).ConfigureAwait(false);
+            var trouble = new List<string>();
+            var found = await EngineLink.Find(o, json, cancel, trouble).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
-            if (health == null)
-                throw new EngineGoneException(Say.It("The SkipMark engine does not answer at " + url + ". Start SkipMark on that computer, then run this task again.",
-                    "محرك SkipMark ما يرد على " + url + ". شغّل SkipMark على ذاك الجهاز، وأعد المهمة."));
+            if (found == null)
+            {
+                foreach (var why in trouble) log.Error("SkipMark: {0}", why);
+                throw new EngineGoneException(o.EngineUrl.Length == 0
+                    ? Say.It("The SkipMark engine was not found. Start SkipMark on this computer, then run this task again.",
+                        "ما لقينا محرك SkipMark. شغّل SkipMark على هالجهاز، وأعد المهمة.")
+                    : Say.It("The SkipMark engine does not answer at " + o.EngineUrl + ". Start SkipMark on that computer, then run this task again.",
+                        "محرك SkipMark ما يرد على " + o.EngineUrl + ". شغّل SkipMark على ذاك الجهاز، وأعد المهمة."));
+            }
+            var (url, health) = found.Value;
             if (health.blocked)
                 throw new EngineGoneException("SkipMark: " + health.Why());
+            return url;
         }
 
         /// <summary>A connection that breaks off is no answer: ask again as soon as the engine is there, three times in all.</summary>
@@ -1283,11 +1285,7 @@ namespace SkipMark.Emby
                 }
                 if (WaitIfBusy()) return;
 
-                var health = Task.Run(async () =>
-                {
-                    using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
-                        return await EngineLink.Check(o.Url(), json, limit.Token).ConfigureAwait(false);
-                }).GetAwaiter().GetResult();
+                var health = Task.Run(() => EngineLink.Find(o, json, CancellationToken.None)).GetAwaiter().GetResult()?.Answer;
                 if (health == null || health.blocked)
                 {
                     if (!toldEngineOff) log.Warn("SkipMark: {0}", "new videos arrived, but the engine is not ready; they are scanned as soon as it is");
