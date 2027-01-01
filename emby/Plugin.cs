@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,6 +27,7 @@ using MediaBrowser.Controller.Session;
 using MediaBrowser.Model.Attributes;
 using MediaBrowser.Model.Entities;
 using MediaBrowser.Model.Events;
+using MediaBrowser.Model.GenericEdit;
 using MediaBrowser.Model.Logging;
 using MediaBrowser.Model.Plugins;
 using MediaBrowser.Model.Serialization;
@@ -93,6 +95,15 @@ namespace SkipMark.Emby
             "Finds where the opening and the end credits begin, so the skip button shows up on time. Everything runs on your own computer.",
             "يكتشف وين تبدأ المقدمة والتتر، عشان يطلع زر التخطي بوقته. كل شي يشتغل على جهازك.");
 
+        /// <summary>.NET keeps every description in the language in which it was first read, also when the server gets another one.</summary>
+        public override IEditObjectContainer CreateEditContainer()
+        {
+            var page = base.CreateEditContainer();
+            foreach (var line in ((EditObjectContainer)page).EditorRoot.EditorItems)
+                if (GetType().GetProperty(line.Id ?? "")?.GetCustomAttribute<HelpAttribute>() is HelpAttribute help) line.Description = help.Description;
+            return page;
+        }
+
         // Filled in just before the page is shown, never saved.
         public StatusItem Engine { get; set; }
 
@@ -155,14 +166,14 @@ namespace SkipMark.Emby
         public List<EditorSelectOption> Powers { get; set; }
 
         [Title("Power", "القوة")]
-        [Help("How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan is a little slower. Low = about a quarter: the computer stays quiet, but the scan takes three to four times as long. The result is always the same. A change counts from the next video on.",
-            "كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص أبطأ شوي. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ ثلاث أو أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.")]
+        [Help("How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan takes up to twice as long. Low = about a quarter: the computer stays quiet, but the scan takes two to four times as long. The result is always the same. A change counts from the next video on.",
+            "كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص ياخذ لين ضعف الوقت. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ من ضعفين لين أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.")]
         [SelectItemsSource(nameof(Powers))]
         public string Power { get; set; } = "full";
 
         [Title("Address (optional)", "العنوان (اختياري)")]
-        [Help("Leave it empty and SkipMark finds the engine by itself, also when Emby runs in Docker. Only an engine on another port or behind another address needs it.",
-            "اتركه فاضي وSkipMark يلقى المحرك لحاله، حتى لو Emby في Docker. ما تحتاجه إلا إذا المحرك على منفذ ثاني أو عنوان ثاني.")]
+        [Help("Leave it empty and SkipMark finds the engine by itself, also when Emby runs in Docker. Only an engine on another port needs it. The engine has to run on the same computer as Emby.",
+            "اتركه فاضي وSkipMark يلقى المحرك لحاله، حتى لو Emby في Docker. ما تحتاجه إلا إذا المحرك على منفذ ثاني. والمحرك لازم يكون على نفس جهاز Emby.")]
         public string EngineUrl { get => engineUrl; set => engineUrl = EngineFinder.Written(value); }
 
         public static bool ValidUrl(string raw)
@@ -187,7 +198,9 @@ namespace SkipMark.Emby
     public class Plugin : BasePluginSimpleUI<Options>
     {
         private bool start;
+        private StatusItem engine;          // what the page says about it
         private volatile bool opened;       // the settings page, since Emby was started
+        private volatile bool counting;     // the scan that runs is on a page from before that
         private readonly SemaphoreSlim telling = new SemaphoreSlim(1, 1);
 
         public static Plugin Instance { get; private set; }
@@ -220,9 +233,19 @@ namespace SkipMark.Emby
         protected override Options OnBeforeShowUI(Options o)
         {
             opened = true;
-            o.Engine = EngineState(o);
-            o.LastRun = LastRunState();
+            engine = EngineState(o);
+            Fill(o);
             o.Scan = new GenericItemList();     // see Counter.Greet
+            o.StartAfterSave = false;
+            _ = Counter.Greet();
+            return base.OnBeforeShowUI(o);
+        }
+
+        /// <summary>What the page shows besides the choices. Nothing of it is saved.</summary>
+        private void Fill(Options o)
+        {
+            o.Engine = engine;
+            o.LastRun = LastRunState();
             o.FindCaption = new CaptionItem(Say.It("What to find", "وش يكتشف"));
             o.SaveCaption = new CaptionItem(Say.It("Saving", "الحفظ"));
             o.EngineCaption = new CaptionItem(Say.It("Engine", "المحرك"));
@@ -234,9 +257,6 @@ namespace SkipMark.Emby
             var picked = SeriesPick.Find(all, o.OnlySeries);
             o.OnlySeries = picked != null ? SeriesPick.Key(picked) : (o.OnlySeries ?? "").Trim();
             o.SeriesList = SeriesChoices(all, picked == null ? o.OnlySeries : "");
-            o.StartAfterSave = false;
-            _ = Counter.Greet();
-            return base.OnBeforeShowUI(o);
         }
 
         protected override bool OnOptionsSaving(Options o)
@@ -253,6 +273,11 @@ namespace SkipMark.Emby
         protected override void OnOptionsSaved(Options o)
         {
             base.OnOptionsSaved(o);
+            engine = EngineState(o);
+            Fill(o);        // Emby 4.10 builds the page from this when somebody comes back to it after ten minutes, and a list without its choices would lose what was chosen
+            if (start || Counter.IsOpen)        // this scan may be over by then, and the result of the one before it would look like its own
+                o.LastRun = new StatusItem(Say.It("Last scan", "آخر فحص"), Say.It("The scan has started. Its result comes here when it is over. If it does not, open this page again.",
+                    "الفحص بدا، ونتيجته تطلع هني إذا خلص. وإذا ما طلعت، افتح هالصفحة مرة ثانية."), ItemStatus.None);
             if (!start) return;
             start = false;
             var tasks = Host.Resolve<ITaskManager>();       // a scan that already runs still has the old choices
@@ -266,8 +291,10 @@ namespace SkipMark.Emby
             var health = Task.Run(() => EngineLink.Find(o, Host.Resolve<IJsonSerializer>(), CancellationToken.None)).GetAwaiter().GetResult()?.Answer;
 
             if (health == null)
-                return new StatusItem(title, (o.EngineUrl.Length == 0 ? Say.It("Not found.", "ما لقيناه.") : Say.It("No answer at " + o.EngineUrl + ".", "ما يرد على " + o.EngineUrl + ".")) +
-                    Say.It(" Start SkipMark from the Start menu, then open this page again.", " شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية."), ItemStatus.Failed);
+                return new StatusItem(title, o.EngineUrl.Length == 0
+                    ? Say.It("Not found. Start SkipMark from the Start menu, then open this page again.", "ما لقيناه. شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية.")
+                    : Say.It("No answer at " + o.EngineUrl + ". Start SkipMark and open this page again, or clear the address and save to have it found by itself.",
+                        "ما يرد على " + o.EngineUrl + ". شغّل SkipMark وافتح هالصفحة مرة ثانية، أو امسح العنوان واحفظ، والإضافة تلقاه لحالها."), ItemStatus.Failed);
             if (!string.IsNullOrEmpty(health.problem))
                 return new StatusItem(title, health.Why(), health.blocked ? ItemStatus.Failed : ItemStatus.Warning);
             return new StatusItem(title, Say.It("Ready on ", "جاهز على ") + health.device, ItemStatus.Succeeded);
@@ -293,12 +320,14 @@ namespace SkipMark.Emby
         /// </summary>
         internal async Task Tell(bool over)
         {
-            if (!opened) return;
+            if (!opened && !counting && !over) return;      // a page from before Emby was started again may still show the scan that ended with it
             await telling.WaitAsync().ConfigureAwait(false);        // one after the other, or an older line could come last
             try
             {
                 var page = (EditObjectContainer)new Options().CreateEditContainer();
-                var lines = new Dictionary<string, object> { [nameof(Options.Scan)] = Counter.Show() };
+                var scan = Counter.Show();
+                counting = scan.Count > 0;      // it is on a page now, so it has to go on there
+                var lines = new Dictionary<string, object> { [nameof(Options.Scan)] = scan };
                 if (over) lines[nameof(Options.LastRun)] = LastRunState();
                 page.Object = lines;
                 page.DefaultObject = new Dictionary<string, object> { [nameof(Options.OnlySeries)] = "", [nameof(Options.Power)] = "" };      // a list without any value would be emptied
@@ -423,7 +452,10 @@ namespace SkipMark.Emby
         private static readonly TimeSpan Every = TimeSpan.FromSeconds(2);
         private static volatile ScanClock running;
         private static bool episodes;
-        private static CancellationTokenSource over;
+        private static volatile CancellationTokenSource over;
+
+        /// <summary>A scan is running, or still waits for the engine.</summary>
+        public static bool IsOpen => over?.IsCancellationRequested == false;
 
         /// <summary>A scan begins, and an open settings page follows it until Stop.</summary>
         public static void Open()
@@ -438,6 +470,9 @@ namespace SkipMark.Emby
             episodes = onlyEpisodes;
             running = clock;
         }
+
+        /// <summary>The engine was gone, and gets the same video once more.</summary>
+        public static void Again() => running?.Again();
 
         public static void Stop()
         {
@@ -543,8 +578,8 @@ namespace SkipMark.Emby
         public static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
 
         /// <summary>Where the engine is, and its own report. Null: nothing usable answers, and trouble gets the reasons.</summary>
-        internal static Task<(string Url, Health Answer)?> Find(Options o, IJsonSerializer json, CancellationToken cancel, List<string> trouble = null) =>
-            EngineFinder.Find(o.EngineUrl, (url, enough) => Check(url, json, enough, trouble), cancel);
+        internal static Task<(string Url, Health Answer)?> Find(Options o, IJsonSerializer json, CancellationToken cancel, List<string> trouble = null, TimeSpan? patience = null) =>
+            EngineFinder.Find(o.EngineUrl, (url, enough) => Check(url, json, enough, trouble), cancel, patience);
 
         /// <summary>The engine's own report, or null when nothing usable answers.</summary>
         internal static async Task<Health> Check(string url, IJsonSerializer json, CancellationToken cancel, List<string> trouble = null)
@@ -888,7 +923,7 @@ namespace SkipMark.Emby
                     }
                     if (asked.Count == 0) continue;
                     var answer = await Send<Memory>(url + "/known", asked, cancel).ConfigureAwait(false);
-                    for (var i = 0; i < places.Count; i++) clock.Learn(places[i], !answer.known[i], answer.near[i]);
+                    for (var i = 0; i < places.Count; i++) clock.Learn(places[i], !answer.known[i], answer.near[i], !asked[i].credits);
                 }
             }
             catch (Exception e)          // an older engine, for example: then there is no time, only the count
@@ -924,7 +959,7 @@ namespace SkipMark.Emby
         private async Task<string> FindEngine(Options o, CancellationToken cancel)
         {
             var trouble = new List<string>();
-            var found = await EngineLink.Find(o, json, cancel, trouble).ConfigureAwait(false);
+            var found = await EngineLink.Find(o, json, cancel, trouble, EngineWait).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
             if (found == null)
             {
@@ -932,8 +967,8 @@ namespace SkipMark.Emby
                 throw new EngineGoneException(o.EngineUrl.Length == 0
                     ? Say.It("The SkipMark engine was not found. Start SkipMark on this computer, then run this task again.",
                         "ما لقينا محرك SkipMark. شغّل SkipMark على هالجهاز، وأعد المهمة.")
-                    : Say.It("The SkipMark engine does not answer at " + o.EngineUrl + ". Start SkipMark on that computer, then run this task again.",
-                        "محرك SkipMark ما يرد على " + o.EngineUrl + ". شغّل SkipMark على ذاك الجهاز، وأعد المهمة."));
+                    : Say.It("The SkipMark engine does not answer at " + o.EngineUrl + ". Start SkipMark, or clear the address in the settings, then run this task again.",
+                        "محرك SkipMark ما يرد على " + o.EngineUrl + ". شغّل SkipMark، أو امسح العنوان من الإعدادات، وأعد المهمة."));
             }
             var (url, health) = found.Value;
             if (health.blocked)
@@ -954,6 +989,7 @@ namespace SkipMark.Emby
                 {
                     log.Warn("SkipMark: {0}: {1} Asking again.", what.path, e.Message);
                     if (!await EngineBack(url, cancel).ConfigureAwait(false)) throw new EngineGoneException(e.Message, e);
+                    Counter.Again();
                 }
                 catch (OperationCanceledException e) when (!cancel.IsCancellationRequested)
                 {

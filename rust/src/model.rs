@@ -9,7 +9,7 @@ use crate::io::lock;
 use crate::keeper::fallen;
 use crate::picture::{Picture, Shape, Sight};
 use crate::pixels::blob;
-use crate::power::{pause, threads};
+use crate::power::{is_full, pause, threads};
 use crate::sys::{moved, survive};
 use crate::text::{Adapter, On, Runtime, Session, adapters, prepare_thread};
 use std::collections::VecDeque;
@@ -301,11 +301,11 @@ impl Pile {
 /// The life of the thread that owns the model.
 fn serve(shared: &Shared, places: &Places) {
     prepare_thread();
-    let mut finder = Finder { places, samples: Vec::new(), way: None, again: None, pause: PAUSE };
+    let mut finder = Finder { places, samples: Vec::new(), way: None, again: None, pause: PAUSE, rested: false };
     if fallen().is_some() {
         finder.leave_the_card();
     }
-    let mut place: Option<Place> = None;
+    let (mut place, mut rest): (Option<Place>, _) = (None, Duration::ZERO);
     loop {
         let mut desk = lock(&shared.desk);
         while !(desk.wanted || !desk.orders.is_empty() || !desk.ahead.is_empty()) {
@@ -322,7 +322,7 @@ fn serve(shared: &Shared, places: &Places) {
             }
         }
         if std::mem::take(&mut desk.wanted) {
-            if finder.again.is_some_and(|t| Instant::now() >= t) {
+            if finder.again.is_some_and(|t| Instant::now() >= t) || (finder.rested && is_full()) {
                 (finder.way, place) = (None, None);
             } else if finder.way.as_ref().is_some_and(|w| w.card.is_none() && *w != Way::processor()) {
                 (finder.way, place) = (Some(Way::processor()), None); // it may take more threads now, or fewer
@@ -396,14 +396,22 @@ fn serve(shared: &Shared, places: &Places) {
             }
             Err(e) => batch.into_iter().for_each(|o| o.answer(Err(e.clone()))),
         }
-        if now.way.card.is_some() {
-            std::thread::sleep(pause(worked));
+        if let Some(card) = &now.way.card {
+            let quickest = &mut now.quickest[kind as usize];
+            *quickest = worked.min(*quickest);
+            rest += pause(*quickest);
+            if !card.is_built_in() || rest >= REST {
+                std::thread::sleep(std::mem::take(&mut rest));
+            }
         }
     }
 }
 
 /// Pictures that go to a graphics card at once. More would hold it for so long that Windows may take it for dead.
 const BATCH: usize = 8;
+/// A built-in card that gets only a part of its time rests at least this long at once: after every rest it is slow for a while. One with
+/// memory of its own is not, and it needs far less power when it rests after every batch.
+const REST: Duration = Duration::from_millis(500);
 /// More than this between a card and the processor, and the card is wrong. Good ones stay below 0.00004.
 const APART: f32 = 0.001;
 /// A card that seems slow gets this long to be quicker than the processor once: something else may keep it busy just now.
@@ -480,6 +488,8 @@ struct Finder<'a> {
     /// A card was left out that may be good another time: from then on it is worth a look.
     again: Option<Instant>,
     pause: Duration,
+    /// A card was left out because it has to rest at less than full power. At full power it may still be the quicker one.
+    rested: bool,
 }
 
 impl Finder<'_> {
@@ -497,7 +507,7 @@ impl Finder<'_> {
     }
 
     fn leave_the_card(&mut self) {
-        self.way = Some(Way::processor());
+        (self.way, self.rested) = (Some(Way::processor()), false);
         self.try_later();
     }
 
@@ -507,7 +517,7 @@ impl Finder<'_> {
     }
 
     fn search(&mut self, runtime: &Runtime, model: &[u8]) -> Result<Place, String> {
-        self.again = None;
+        (self.again, self.rested) = (None, false);
         let (cards, mut early, mut later) = (adapters(), None, false);
         let (processor, samples) = std::thread::scope(|scope| {
             // A card of its own can get ready in the meantime. A built-in one would take away the time it is compared with.
@@ -537,6 +547,7 @@ impl Finder<'_> {
                     Ok((times, _)) => {
                         why = format!("it takes {times:.1} times as long as the processor");
                         later |= times > BUSY && !card.is_built_in();
+                        self.rested |= !is_full();
                         break;
                     }
                     Err(No::Never(e)) => why = e,
@@ -562,6 +573,9 @@ struct Place {
     sessions: Vec<Session>,
     /// What goes in: 20 MB that would have to be made anew for every batch.
     input: Vec<f32>,
+    /// The quickest batch of each kind, which is the time one really needs. Any more, and the card had something else to do as well, or the
+    /// computer was asleep.
+    quickest: [Duration; 2],
 }
 
 impl Place {
@@ -574,7 +588,7 @@ impl Place {
             let open = |kind: Kind| runtime.session(model, way.on, [batch, kind.height(), kind.width()].map(|n| n as i64));
             Kind::ALL.into_iter().map(open).collect::<Result<_, _>>()?
         };
-        Ok(Place { way: way.clone(), batch, sessions, input: Vec::new() })
+        Ok(Place { way: way.clone(), batch, sessions, input: Vec::new(), quickest: [Duration::from_secs(2); 2] })
     }
 
     /// Gives it pictures with known answers, for this long while it is slower than the processor. It takes so many times as long as the
@@ -590,7 +604,8 @@ impl Place {
                 let shots: Vec<Shot> = mixed.clone().map(|k| sample.shots[k].clone()).collect();
                 let begin = Instant::now();
                 let got = self.run(kind, &shots).map_err(No::Now)?;
-                best = best.min(begin.elapsed().as_secs_f64() / shots.len() as f64);
+                let took = begin.elapsed();
+                best = best.min((took + pause(took)).as_secs_f64() / shots.len() as f64); // it gets this rest later too
                 let mut pairs = got.iter().zip(mixed).flat_map(|(got, k)| got.iter().zip(&*sample.want[k]));
                 if let Some((a, b)) = pairs.find(|&(a, b)| a.is_nan() || (a - b).abs() > APART) {
                     return Err(No::Never(format!("{a} instead of {b}")));

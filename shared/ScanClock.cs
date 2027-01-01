@@ -9,12 +9,15 @@ namespace SkipMark
     /// <summary>
     /// Counts the videos of a scan and guesses how long the rest takes. What makes the difference, measured on fifty episodes and ten movies:
     /// whether the engine remembers the answer (no time at all), whether an episode is the first new one of its folder (the engine
-    /// listens to its neighbours too, and that takes long on a hard disk), whether it is a movie, and 4K.
+    /// listens to its neighbours too, and that takes long on a hard disk), whether it is a movie, 4K, and whether only the opening is wanted.
     /// </summary>
     internal sealed class ScanClock
     {
-        /// <summary>The time of a new video next to an ordinary one: an episode, the first one of its folder on an SSD, the same on a slower disk, a movie, and these four in 4K.</summary>
-        private static readonly double[] Usual = { 1, 2, 7, 2.5, 4.5, 5.5, 10.5, 4.5 };
+        /// <summary>
+        /// The time of a new video next to an ordinary one: an episode, the first one of its folder on an SSD, the same on a slower disk, a movie, and these
+        /// four in 4K. The last two: an episode of which only the opening is wanted, and the same in 4K.
+        /// </summary>
+        private static readonly double[] Usual = { 1, 2, 7, 2.5, 4.5, 5.5, 10.5, 4.5, 0.25, 1.1 };
 
         private static readonly int Remembered = Usual.Length;
 
@@ -23,10 +26,12 @@ namespace SkipMark
             public string? Folder;
             public bool Sharp;
             public int Near;                // how long the engine listens to its neighbours: 0 = it has heard them, 1 = a little, 2 = long
+            public bool Light;              // only its opening is wanted
             public bool Gone;
             public bool? New;               // null: nobody has asked the engine yet
             public int Place;               // 1 = finished first, 0 = not finished
             public double? Took;            // seconds; null: it failed or was held up, which says nothing about the others
+            public bool Missed;             // it got no answer, so the next one of its folder is the one that opens it
 
             /// <summary>What takes longer was held up: an answer from memory by a disk that was asleep, for example, and any other one by a computer that was.</summary>
             public double Most => New == false ? 1 : 2 * 60 * 60;
@@ -49,12 +54,12 @@ namespace SkipMark
             lock (videos) blind = true;
         }
 
-        public void Learn(int n, bool isNew, int near = 0)
+        public void Learn(int n, bool isNew, int near = 0, bool light = false)
         {
             lock (videos)
             {
                 var v = videos[n];
-                (v.New, v.Near) = (isNew, near);
+                (v.New, v.Near, v.Light) = (isNew, near, light);
                 if (v.Took > v.Most) v.Took = null;     // the engine was asked too late: it remembers what it has just found
             }
         }
@@ -78,6 +83,12 @@ namespace SkipMark
             }
         }
 
+        /// <summary>The engine was gone and gets the same video once more. The time until now says nothing.</summary>
+        public void Again()
+        {
+            lock (videos) watch.Restart();
+        }
+
         /// <summary>With more or less power everything takes another time than before.</summary>
         private void Forget()
         {
@@ -93,6 +104,7 @@ namespace SkipMark
                 if (now.Place == 0) now.Place = ++done;
                 var took = watch.Elapsed.TotalSeconds;
                 now.Took = answered && took < now.Most ? took : (double?)null;
+                now.Missed = !answered;
                 now = null;
             }
         }
@@ -109,17 +121,25 @@ namespace SkipMark
             int[] count = new int[took.Length], rest = new int[took.Length];
             var current = -1;
             var opened = new HashSet<string?>(videos.Where(v => v.New == false).Select(v => v.Folder));
+            var finished = new List<(int Kind, double Took)>();
             foreach (var v in videos.Where(v => !v.Gone).OrderBy(v => v.Place == 0 ? int.MaxValue : v.Place))
             {
                 if (v.New == null) return null;
-                var kind = v.New == false ? Remembered : (v.Sharp ? 4 : 0) + (v.Folder == null ? 3 : opened.Add(v.Folder) ? v.Near : 0);
+                var near = v.New == true && v.Folder != null && !v.Missed && opened.Add(v.Folder) ? v.Near : 0;
+                var kind = v.New == false ? Remembered : v.Light && near == 0 ? (v.Sharp ? 9 : 8) : (v.Sharp ? 4 : 0) + (v.Folder == null ? 3 : near);
                 if (v == now) current = kind;
                 else if (v.Place == 0) rest[kind]++;
-                else if (v.Took != null)
-                {
-                    took[kind] += v.Took.Value;
-                    count[kind]++;
-                }
+                else if (v.Took != null) finished.Add((kind, v.Took.Value));
+            }
+
+            // More than twenty times as long as usual for its kind: the computer was asleep for a while. Up to two minutes for an ordinary one
+            // always count: over a slow network nearly all the time is reading, and the first one of a season reads from eight files.
+            var times = finished.Where(v => v.Kind != Remembered).Select(v => v.Took / Usual[v.Kind]).OrderBy(t => t).ToList();
+            var most = times.Count == 0 ? 0 : Math.Max(120, 20 * times[(times.Count - 1) / 2]);
+            foreach (var v in finished.Where(v => v.Kind == Remembered || v.Took <= most * Usual[v.Kind]))
+            {
+                took[v.Kind] += v.Took;
+                count[v.Kind]++;
             }
 
             // The finished ones say how long an ordinary video takes on this computer, and more and more about their own kind.

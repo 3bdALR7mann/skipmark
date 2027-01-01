@@ -43,6 +43,17 @@ pub fn threads() -> usize {
     (cores() / parts() as usize).max(1)
 }
 
+/// Nothing is held back.
+pub fn is_full() -> bool {
+    parts() == 1
+}
+
+/// So many threads FFmpeg takes for each window of a film that goes the long way: two of them are usually open at once. 0: as many as it
+/// likes.
+pub fn own_threads() -> i32 {
+    if is_full() { 0 } else { (threads() / 2).clamp(1, 16) as i32 }
+}
+
 /// Bytes for one purpose: see [`share`].
 pub fn room(part: usize, most: usize) -> usize {
     share(part, most) / parts() as usize
@@ -79,10 +90,11 @@ mod tests {
         let shares = |power: Power| {
             power.begin();
             let times = [pause, patience].map(|f| f(Duration::from_secs(30)).as_secs());
-            (threads(), room(4, 8 << 20), [3, 2].map(seats), times)
+            ([threads(), own_threads() as usize], room(4, 8 << 20), [3, 2].map(seats), times)
         };
         let all = [Power::Low, Power::Medium, Power::Full].map(shares);
-        let threads = [4, 2, 1].map(|n| (cores() / n).max(1));
+        let [low, medium, full] = [4, 2, 1].map(|n| (cores() / n).max(1));
+        let threads = [[low, (low / 2).clamp(1, 16)], [medium, (medium / 2).clamp(1, 16)], [full, 0]];
         let want = [(2 << 20, [1, 1], [90, 120]), (4 << 20, [2, 1], [30, 60]), (8 << 20, [3, 2], [0, 30])];
         assert_eq!(all.map(|a| (a.1, a.2, a.3)), want);
         assert_eq!(all.map(|a| a.0), threads);

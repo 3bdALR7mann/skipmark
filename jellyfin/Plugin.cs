@@ -174,6 +174,8 @@ public sealed class ScanProgress
         }
     }
 
+    public void Again() => scan?.Clock.Again();
+
     public void End(bool answered) => scan?.Clock.End(answered);
 
     /// <summary>The scan waits until this is done. It must never throw: the task would stay "running" until the server is started again.</summary>
@@ -257,36 +259,38 @@ public sealed class ScanProgress
     private async Task Survey(Scan running, List<BaseItem> videos, PluginConfiguration o)
     {
         const int AtOnce = 100;
+        var places = new List<int>();
+        for (var n = 0; n < videos.Count && scan == running; n++)
+        {
+            if (File.Exists(videos[n].Path))
+            {
+                places.Add(n);
+            }
+            else
+            {
+                running.Clock.Drop(n);      // Jellyfin does not ask about it either
+            }
+        }
+
         try
         {
-            var url = await Engine.Address(o, CancellationToken.None).ConfigureAwait(false);
-            for (var first = 0; first < videos.Count && scan == running; first += AtOnce)
+            var engine = await Engine.Find(Plugin.Instance!.Configuration, CancellationToken.None).ConfigureAwait(false);
+            while (engine == null && scan == running)       // the scan goes on when it is there
             {
-                var places = new List<int>();
-                for (var n = first; n < videos.Count && n < first + AtOnce; n++)
-                {
-                    if (File.Exists(videos[n].Path))
-                    {
-                        places.Add(n);
-                    }
-                    else
-                    {
-                        running.Clock.Drop(n);      // Jellyfin does not ask about it either
-                    }
-                }
+                await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+                engine = await Engine.Find(Plugin.Instance!.Configuration, CancellationToken.None).ConfigureAwait(false);
+            }
 
-                if (places.Count == 0)
-                {
-                    continue;
-                }
-
-                using var body = new StringContent(JsonSerializer.Serialize(places.Select(n => Question.About(videos[n], o))), Encoding.UTF8, "application/json");
-                using var reply = await Engine.Http.PostAsync(url + "/known", body).ConfigureAwait(false);
+            for (var first = 0; first < places.Count && scan == running; first += AtOnce)
+            {
+                var asked = places.Skip(first).Take(AtOnce).ToList();
+                using var body = new StringContent(JsonSerializer.Serialize(asked.Select(n => Question.About(videos[n], o))), Encoding.UTF8, "application/json");
+                using var reply = await Engine.Http.PostAsync(engine!.Value.Url + "/known", body).ConfigureAwait(false);
                 reply.EnsureSuccessStatusCode();
                 var answer = await reply.Content.ReadFromJsonAsync<Memory>().ConfigureAwait(false);
-                for (var i = 0; i < places.Count; i++)
+                for (var i = 0; i < asked.Count; i++)
                 {
-                    running.Clock.Learn(places[i], !answer!.Known[i], answer.Near[i]);
+                    running.Clock.Learn(asked[i], !answer!.Known[i], answer.Near[i], !o.Credits);
                 }
             }
         }
@@ -418,6 +422,7 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
                     log.LogWarning("SkipMark: {Reason} Asking again.", e.Message);
                     if (await EngineBack(o, cancel).ConfigureAwait(false))
                     {
+                        progress.Again();
                         continue;
                     }
 
@@ -427,7 +432,7 @@ public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, IL
                 throw new HttpRequestException(
                     o.EngineUrl.Length == 0
                         ? "The SkipMark engine was not found. Start SkipMark on this computer, then run the scan again."
-                        : $"The SkipMark engine does not answer at {o.EngineUrl}. Start SkipMark on that computer, then run the scan again.",
+                        : $"The SkipMark engine does not answer at {o.EngineUrl}. Start SkipMark, or clear the address in the settings, then run the scan again.",
                     e);
             }
         }

@@ -296,7 +296,7 @@ impl Film {
             filters: &filters,
             formats: SHAPE.formats(),
             every: true,
-            threads: 0,
+            threads: power::own_threads(),
             whole: false,
         };
         let mut all = Vec::new();
@@ -905,7 +905,7 @@ impl Inner {
             filters: &filters,
             formats: window.shape.formats(),
             every: false,
-            threads: 0,
+            threads: power::own_threads(),
             whole: jpeg,
         };
         let mut late = false;

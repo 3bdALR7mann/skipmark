@@ -95,10 +95,10 @@
         card: 'تخطي المقولة بعد المقدمة', cardHelp: 'بعض المسلسلات تعرض بعد المقدمة مقولة أو اسم الحلقة على شاشة سودة. شغّال = زر التخطي يتخطاها بعد. مطفي = يوقف قبلها عشان تقراها. إذا غيّرته، ابدأ الفحص عشان تتحدث الحلقات اللي انفحصت من قبل.',
         credits: 'تخطي تتر النهاية', creditsHelp: 'شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يفحصه.',
         movies: 'الأفلام أيضًا', moviesHelp: 'التتر بس، لأن الفيلم ما عنده حلقات نقارن معها.',
-        power: 'القوة', full: 'القوة القصوى', medium: 'وسط', low: 'ضعيف', powerHelp: 'كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص أبطأ شوي. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ ثلاث أو أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.',
-        url: 'العنوان (اختياري)', urlHelp: 'اتركه فاضي وSkipMark يلقى المحرك لحاله، حتى لو Jellyfin في Docker. ما تحتاجه إلا إذا المحرك على منفذ ثاني أو عنوان ثاني.',
+        power: 'القوة', full: 'القوة القصوى', medium: 'وسط', low: 'ضعيف', powerHelp: 'كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص ياخذ لين ضعف الوقت. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ من ضعفين لين أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.',
+        url: 'العنوان (اختياري)', urlHelp: 'اتركه فاضي وSkipMark يلقى المحرك لحاله، حتى لو Jellyfin في Docker. ما تحتاجه إلا إذا المحرك على منفذ ثاني. والمحرك لازم يكون على نفس جهاز Jellyfin.',
         save: 'حفظ', start: 'احفظ وابدأ الفحص',
-        checking: 'لحظة…', running: 'جاهز على ', noAnswer: 'ما لقيناه. شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية.',
+        checking: 'لحظة…', running: 'جاهز على ', noAnswer: 'ما لقيناه. شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية.', noAnswerAt: 'ما يرد على {0}. شغّل SkipMark وافتح هالصفحة مرة ثانية، أو امسح العنوان واحفظ، والإضافة تلقاه لحالها.',
         never: 'ما اشتغل للحين', scanning: 'شغّال الحين: ', count: '{0} من {1} {2}', episode: ['حلقة', 'حلقة', 'حلقات'], video: ['فيديو', 'فيديو', 'فيديو'],
         wait: 'نحسب الوقت…', soon: 'باقي أقل من دقيقة', left: 'باقي تقريبًا {0} · يخلص حوالي {1}', and: ' و', hour: ['ساعة', 'ساعتين', 'ساعات'], minute: ['دقيقة', 'دقيقتين', 'دقايق'],
         done: 'خلص: ', failed: 'ما كمل: ', noTask: 'ما لقينا مهمة Media Segment Scan',
@@ -110,16 +110,16 @@
         card: 'Also skip the quote after the opening', cardHelp: 'Some series show a quotation or the name of the episode on black right after the opening. On = the skip button jumps over it too. Off = it stops before it, so you can read it. After a change, start the scan to update the episodes that were scanned before.',
         credits: 'Skip the end credits', creditsHelp: 'On = SkipMark marks where the end credits begin. Off = it does not look for them.',
         movies: 'Movies too', moviesHelp: 'End credits only. A movie has no opening to compare.',
-        power: 'Power', full: 'Full power', medium: 'Medium', low: 'Low', powerHelp: 'How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan is a little slower. Low = about a quarter: the computer stays quiet, but the scan takes three to four times as long. The result is always the same. A change counts from the next video on.',
-        url: 'Address (optional)', urlHelp: 'Leave it empty and SkipMark finds the engine by itself, also when Jellyfin runs in Docker. Only an engine on another port or behind another address needs it.',
+        power: 'Power', full: 'Full power', medium: 'Medium', low: 'Low', powerHelp: 'How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan takes up to twice as long. Low = about a quarter: the computer stays quiet, but the scan takes two to four times as long. The result is always the same. A change counts from the next video on.',
+        url: 'Address (optional)', urlHelp: 'Leave it empty and SkipMark finds the engine by itself, also when Jellyfin runs in Docker. Only an engine on another port needs it. The engine has to run on the same computer as Jellyfin.',
         save: 'Save', start: 'Save and start the scan',
-        checking: 'One moment…', running: 'Ready on ', noAnswer: 'Not found. Start SkipMark from the Start menu, then open this page again.',
+        checking: 'One moment…', running: 'Ready on ', noAnswer: 'Not found. Start SkipMark from the Start menu, then open this page again.', noAnswerAt: 'No answer at {0}. Start SkipMark and open this page again, or clear the address and save to have it found by itself.',
         never: 'Not yet', scanning: 'Running now: ', count: '{0} of {1} {2}', episode: ['episode', 'episodes', 'episodes'], video: ['video', 'videos', 'videos'],
         wait: 'Working out the time…', soon: 'Less than a minute left', left: 'About {0} left · done around {1}', and: ' ', hour: ['hour', 'hours', 'hours'], minute: ['minute', 'minutes', 'minutes'],
         done: 'Finished: ', failed: 'Did not finish: ', noTask: 'The task Media Segment Scan was not found',
         saved: 'Your choices are saved.', starting: 'Starting…', badUrl: 'The engine address must begin with http://', saveError: 'Not saved. Please try again.', startError: 'Your choices are saved, but the scan did not start. Start it from Scheduled Tasks: Media Segment Scan', error: 'The state could not be read. Reload the page.'
       };
-      var timer = null, open = false;
+      var timer = null, open = false, asked = 0;
 
       page.querySelectorAll('[data-t]').forEach(function (e) { e.textContent = words[e.getAttribute('data-t')]; });
       if (arabic) page.querySelector('form').dir = 'rtl';
@@ -127,18 +127,20 @@
       function state(where, kind, text) {
         var e = page.querySelector(where);
         e.setAttribute('data-state', kind);
-        e.textContent = text;
+        if (e.textContent !== text) e.textContent = text;      // the same again would be read out again by a screen reader
       }
 
       function showEngine() {
-        state('#smEngine', '', words.checking);
+        var at = typed(), mine = ++asked;
+        function tell(kind, text) { if (mine === asked) state('#smEngine', kind, text); }      // not an older answer: it may be about another address
+        tell('', words.checking);
         return ApiClient.getJSON(ApiClient.getUrl('SkipMark/Status')).then(function (s) {
           var problem = (arabic && (s.Problem_ar || s.problem_ar)) || s.Problem || s.problem, device = s.Device || s.device;
-          if (!(s.Ok || s.ok)) state('#smEngine', 'bad', words.noAnswer);
-          else if (problem) state('#smEngine', (s.Blocked || s.blocked) ? 'bad' : 'warn', problem);
-          else state('#smEngine', 'good', words.running + device);
+          if (!(s.Ok || s.ok)) tell('bad', at ? put(words.noAnswerAt, [at]) : words.noAnswer);
+          else if (problem) tell((s.Blocked || s.blocked) ? 'bad' : 'warn', problem);
+          else tell('good', words.running + device);
           return !!(s.Ok || s.ok) && !(s.Blocked || s.blocked);
-        }, function () { state('#smEngine', 'bad', words.error); });
+        }, function () { tell('bad', words.error); });
       }
 
       function findTask() {
@@ -199,14 +201,16 @@
             state('#smScan', 'warn', words.starting);
             later(function () { showScan(before, tries - 1); }, 1500);
           } else if (tries === 0 && (last ? last.StartTimeUtc : '') === before) state('#smScan', 'bad', words.startError);
-          else if (!last) state('#smScan', '', words.never);
           else {
-            var good = last.Status === 'Completed';
-            state('#smScan', good ? 'good' : 'bad', (good ? words.done : words.failed) + new Date(last.EndTimeUtc).toLocaleString(arabic ? 'ar-u-nu-latn' : undefined));
+            var good = last && last.Status === 'Completed';
+            if (!last) state('#smScan', '', words.never);
+            else state('#smScan', good ? 'good' : 'bad', (good ? words.done : words.failed) + new Date(last.EndTimeUtc).toLocaleString(arabic ? 'ar-u-nu-latn' : undefined));
+            later(showScan, 10000);      // the next one may start from somewhere else, or by itself
           }
         }, function () {
           hideCount();
           state('#smScan', 'bad', words.error);
+          later(showScan, 10000);
         });
       }
 
@@ -255,8 +259,7 @@
           page.querySelector('#smMovies').checked = c.Movies;
           page.querySelector('#smPower').value = c.Power;
           lock(false);
-        }, function () { say('bad', words.error); });
-        showEngine();
+        }, function () { say('bad', words.error); }).then(showEngine);
         showScan();
       });
       page.addEventListener('pagehide', function () { open = false; clearTimeout(timer); });
