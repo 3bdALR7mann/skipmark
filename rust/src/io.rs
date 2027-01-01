@@ -4,14 +4,15 @@
 //! big blocks and long runs, and what is needed first comes first. Whoever goes through a file does it with a [`Stream`], for which
 //! the next blocks are read before it needs them. Only a solid state disk inside this computer gets several threads.
 use crate::crew;
+use crate::power::room;
 use crate::skim::{self, Skim};
-use crate::sys::{self, share};
+use crate::sys;
 use std::collections::{HashMap, VecDeque};
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Bytes read at once.
@@ -20,10 +21,6 @@ pub const BLOCK: u64 = 4 << 20;
 const RUN: usize = 8;
 /// Blocks read ahead for somebody who listens to a long part of a file, and for somebody who looks at a short one.
 const AHEAD: [u64; 2] = [12, 7];
-/// With so many blocks in memory nothing is read ahead any more.
-static FULL: LazyLock<usize> = LazyLock::new(|| share(64, 512 << 20) / BLOCK as usize);
-/// Blocks that nobody asks for any more but that are kept: others often work on the same part of a film.
-static KEEP: LazyLock<usize> = LazyLock::new(|| (*FULL / 4).min(16));
 /// Threads for a disk that has no head to move.
 const LANES: usize = 6;
 /// A network drive that went away must not hold the engine forever.
@@ -37,6 +34,16 @@ pub const UNREADABLE: &str = "a part of the file could not be read";
 
 /// Bytes that came from disks, for the measurements.
 pub static READ: AtomicU64 = AtomicU64::new(0);
+
+/// With so many blocks in memory nothing is read ahead any more.
+fn full() -> usize {
+    room(64, 512 << 20) / BLOCK as usize
+}
+
+/// Blocks that nobody asks for any more but that are kept: others often work on the same part of a film.
+fn keep() -> usize {
+    (full() / 4).min(16)
+}
 
 /// A lock that stays usable when a thread died with it: what it protects is only ever replaced as a whole.
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -110,7 +117,7 @@ impl Desk {
     fn next(&self, here: Place) -> Option<(u64, u64)> {
         let wants: Vec<_> = self.readers.iter().filter_map(|r| Some((r, self.missing(r)?))).collect();
         let pressing = wants.iter().filter(|(r, n)| *n == r.at).map(|(r, _)| r.rank).min();
-        let full = self.blocks.len() >= *FULL;
+        let full = self.blocks.len() >= full();
         let turn = |&(r, n): &(&Reader, u64)| {
             let mine = here.filter(|h| h.0 == r.id);
             let place = if full && n > r.at {
@@ -169,7 +176,7 @@ impl Desk {
                 self.old.push_back(name);
             }
         }
-        while self.old.len() > *KEEP {
+        while self.old.len() > keep() {
             if let Some(name) = self.old.pop_front().filter(|&n| !self.wanted(n)) {
                 self.let_go(name);
             }
@@ -192,7 +199,7 @@ impl Desk {
     fn let_go(&mut self, name: Name) {
         if let Some(Some(block)) = self.blocks.remove(&name)
             && let Ok(block) = Arc::try_unwrap(block)
-            && self.spare.len() < *KEEP
+            && self.spare.len() < keep()
         {
             self.spare.push(block.bytes);
         }

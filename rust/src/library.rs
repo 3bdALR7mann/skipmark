@@ -11,11 +11,11 @@ use crate::picture::{Picture, Pictures, Shape, TextMap, Window};
 use crate::pixels::Clip;
 use crate::plex::{Reading, glance, measure};
 use crate::pool;
-use crate::sys::share;
+use crate::power::room;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Answers that are worked out once, however many ask, at the same time or later.
@@ -204,8 +204,6 @@ impl From<Fault> for Unread {
 
 /// So many files are remembered: a season with some more around it.
 const FILES: usize = 24;
-/// Bytes of their pictures that are remembered.
-static PICTURES: LazyLock<usize> = LazyLock::new(|| share(32, 384 << 20));
 
 /// The files that were worked on last.
 #[derive(Default)]
@@ -250,7 +248,7 @@ impl Shelf {
         let is_faulty = reels.len() < before;
         pool::rest();
         // The tiny pictures first: they are asked for most, and there is room for those of a whole season.
-        let mut room = *PICTURES;
+        let mut room = room(32, 384 << 20);
         for shape in [Shape::TinyBars, Shape::Tiny, Shape::SmallBars] {
             for film in reels.iter().rev().map(|r| &r.film) {
                 match room.checked_sub(film.weight(shape)) {

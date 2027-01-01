@@ -7,6 +7,7 @@ use skipmark::cache::Cache;
 use skipmark::engine::{Engine, Wish};
 use skipmark::film::{DECODED, LONG, QUICK};
 use skipmark::json::{Value, map};
+use skipmark::power::Power;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Instant;
 
@@ -23,7 +24,7 @@ fn main() {
         let Some((mode, path)) = line.split_once('\t') else { continue };
         let numbers = || [&QUICK, &LONG, &DECODED[0], &DECODED[1]].map(|n| n.load(Relaxed) as i64);
         let (before, begin) = (numbers(), Instant::now());
-        let answer = engine.analyze(path, Wish { force: false, intros: true, credits: true, refine: mode == "refine" });
+        let answer = engine.analyze(path, Wish { force: false, intros: true, credits: true, refine: mode == "refine", power: Power::Full });
         let mut row = map([("file", path.into()), ("mode", mode.into()), ("secs", Value::Real(begin.elapsed().as_secs_f64()))]);
         for (name, (now, before)) in ["quick", "long", "processor", "cards"].into_iter().zip(numbers().into_iter().zip(before)) {
             row.set(name, Value::Int(now - before));

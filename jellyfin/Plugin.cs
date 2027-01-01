@@ -40,6 +40,9 @@ public class PluginConfiguration : BasePluginConfiguration
 
     public bool Movies { get; set; }
 
+    /// <summary>How much of the computer the engine takes: full, medium or low.</summary>
+    public string Power { get; set; } = "full";
+
     public string Url()
     {
         var url = (EngineUrl ?? "").Trim().TrimEnd('/');
@@ -124,9 +127,9 @@ public record ScanState(int Done, int All, bool Movies, double? Left, bool Blind
 public record Memory(bool[] Known, int[] Near);
 
 /// <summary>What the engine is asked about a video.</summary>
-public record Question(string path, bool intros, bool credits, bool skip_card)
+public record Question(string path, bool intros, bool credits, bool skip_card, string power)
 {
-    public static Question About(BaseItem item, PluginConfiguration o) => new(item.Path, o.Intros && item is Episode, o.Credits, o.SkipCard);
+    public static Question About(BaseItem item, PluginConfiguration o) => new(item.Path, o.Intros && item is Episode, o.Credits, o.SkipCard, o.Power);
 }
 
 /// <summary>Follows Jellyfin's Media Segment Scan: how many of the videos it asks SkipMark about are done, and how long the rest takes.</summary>
@@ -163,7 +166,7 @@ public sealed class ScanProgress
         var running = scan;
         if (running != null && running.Places.TryGetValue(video, out var n))
         {
-            running.Clock.Begin(n);
+            running.Clock.Begin(n, Plugin.Instance!.Configuration.Power);
         }
     }
 
@@ -300,7 +303,7 @@ public record Result(Segment? Intro, Segment? Credits);
 
 public class SkipMarkProvider(ILibraryManager library, ScanProgress progress, ILogger<SkipMarkProvider> log) : IMediaSegmentProvider
 {
-    internal static readonly HttpClient Http = new() { Timeout = TimeSpan.FromMinutes(30) };
+    internal static readonly HttpClient Http = new() { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
     private static readonly TimeSpan EngineWait = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan NoWait = TimeSpan.FromMinutes(5);
     private static long noWaitUntil;                  // waited for in vain: the rest of the library must not wait as long, one by one

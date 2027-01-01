@@ -17,6 +17,7 @@ use crate::opening::{Near, find_opening, tail_runs};
 use crate::paths::{absolute, name};
 use crate::plex::windows;
 use crate::pool;
+use crate::power::Power;
 use crate::shared::Heard;
 use crate::slides::late_rows;
 use crate::sys::{drive, moved, survive};
@@ -32,6 +33,8 @@ pub struct Wish {
     pub credits: bool,
     /// Move the credits start to the first card instead of keeping the Plex-style answer.
     pub refine: bool,
+    /// The answer does not depend on it.
+    pub power: Power,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,6 +226,7 @@ impl Engine {
             return Ok(answer);
         }
         moved();
+        wish.power.begin();
         self.model.prepare();
         pool::prepare();
         let mut answer = survive(|| self.work(&path, wish, &places, trouble.clone(), &[]));
@@ -387,7 +391,7 @@ mod tests {
         let films = [1, 2, 3].map(|n| season.join(format!("Show S01E0{n}.mkv")).to_string_lossy().into_owned());
         films.iter().for_each(|film| fs::write(film, "no film").unwrap());
         let engine = Engine::new(Cache::at(folder.join("cache")), Model::start(Files { model: PathBuf::new(), library: PathBuf::new() }));
-        let both = Wish { force: false, intros: true, credits: true, refine: true };
+        let both = Wish { force: false, intros: true, credits: true, refine: true, power: Power::Full };
         let opening = Wish { credits: false, ..both };
         let known = |wish| films.each_ref().map(|film| engine.knows(film, wish).0);
         let listens = |wish| films.each_ref().map(|film| engine.knows(film, wish).1 > 0);

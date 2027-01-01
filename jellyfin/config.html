@@ -2,7 +2,7 @@
 <html>
 <head><title>SkipMark</title></head>
 <body>
-<div id="SkipMarkConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="SkipMarkConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
   <style>
     #SkipMarkConfigPage form { max-width: 44em; }
     #SkipMarkConfigPage .smLead { margin: .3em 0 1.6em; opacity: .8; }
@@ -60,7 +60,16 @@
         <div class="fieldDescription" data-t="moviesHelp"></div>
       </div>
 
-      <h2 data-t="link"></h2>
+      <h2 data-t="engine"></h2>
+      <div class="selectContainer">
+        <label class="selectLabel" for="smPower" data-t="power"></label>
+        <select id="smPower" is="emby-select">
+          <option value="full" data-t="full"></option>
+          <option value="medium" data-t="medium"></option>
+          <option value="low" data-t="low"></option>
+        </select>
+        <div class="fieldDescription" data-t="powerHelp"></div>
+      </div>
       <div class="inputContainer">
         <label class="inputLabel" for="smUrl" data-t="url"></label>
         <input id="smUrl" type="text" is="emby-input" dir="ltr" required />
@@ -81,11 +90,12 @@
       var arabic = /^ar/i.test(document.documentElement.lang || navigator.language || '');
       var words = arabic ? {
         lead: 'يكتشف وين تبدأ المقدمة والتتر، عشان يطلع زر التخطي بوقته. كل شي يشتغل على جهازك.',
-        engine: 'المحرك', scan: 'الفحص', find: 'وش يكتشف', link: 'الاتصال',
+        engine: 'المحرك', scan: 'الفحص', find: 'وش يكتشف',
         intros: 'تخطي المقدمة', introsHelp: 'شغّال = SkipMark يعلّم المقدمة، ويحتاج ثلاث حلقات من الموسم على الأقل. مطفي = ما يفحص المقدمات.',
         card: 'تخطي المقولة بعد المقدمة', cardHelp: 'بعض المسلسلات تعرض بعد المقدمة مقولة أو اسم الحلقة على شاشة سودة. شغّال = زر التخطي يتخطاها بعد. مطفي = يوقف قبلها عشان تقراها. إذا غيّرته، ابدأ الفحص عشان تتحدث الحلقات اللي انفحصت من قبل.',
         credits: 'تخطي تتر النهاية', creditsHelp: 'شغّال = SkipMark يعلّم وين يبدأ التتر. مطفي = ما يفحصه.',
         movies: 'الأفلام أيضًا', moviesHelp: 'التتر بس، لأن الفيلم ما عنده حلقات نقارن معها.',
+        power: 'القوة', full: 'القوة القصوى', medium: 'وسط', low: 'ضعيف', powerHelp: 'كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص أبطأ شوي. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ ثلاث أو أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.',
         url: 'عنوان المحرك', urlHelp: 'المحرك هو برنامج SkipMark اللي يقرا الفيديو. لا تغيّر العنوان إلا إذا Jellyfin في Docker، واكتب: http://host.docker.internal:8765',
         save: 'حفظ', start: 'احفظ وابدأ الفحص',
         checking: 'لحظة…', running: 'جاهز على ', noAnswer: 'ما يرد. شغّل SkipMark من قائمة ابدأ، وافتح هالصفحة مرة ثانية.',
@@ -95,11 +105,12 @@
         saved: 'انحفظت الخيارات.', starting: 'يبدأ الحين…', badUrl: 'عنوان المحرك لازم يبدأ بـ http://', saveError: 'ما انحفظ. جرّب مرة ثانية.', startError: 'الخيارات انحفظت، بس الفحص ما بدأ. شغّله من المهام المجدولة: Media Segment Scan', error: 'ما قدرنا نقرا الحالة. حدّث الصفحة.'
       } : {
         lead: 'Finds where the opening and the end credits begin, so the skip button shows up on time. Everything runs on your own computer.',
-        engine: 'Engine', scan: 'Scan', find: 'What to find', link: 'Connection',
+        engine: 'Engine', scan: 'Scan', find: 'What to find',
         intros: 'Skip the opening', introsHelp: 'On = SkipMark marks the opening. Needs at least three episodes of the season. Off = it does not look for openings.',
         card: 'Also skip the quote after the opening', cardHelp: 'Some series show a quotation or the name of the episode on black right after the opening. On = the skip button jumps over it too. Off = it stops before it, so you can read it. After a change, start the scan to update the episodes that were scanned before.',
         credits: 'Skip the end credits', creditsHelp: 'On = SkipMark marks where the end credits begin. Off = it does not look for them.',
         movies: 'Movies too', moviesHelp: 'End credits only. A movie has no opening to compare.',
+        power: 'Power', full: 'Full power', medium: 'Medium', low: 'Low', powerHelp: 'How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan is a little slower. Low = about a quarter: the computer stays quiet, but the scan takes three to four times as long. The result is always the same. A change counts from the next video on.',
         url: 'Engine address', urlHelp: 'The engine is the SkipMark program that reads the videos. Change this only when Jellyfin runs in Docker: http://host.docker.internal:8765',
         save: 'Save', start: 'Save and start the scan',
         checking: 'One moment…', running: 'Ready on ', noAnswer: 'No answer. Start SkipMark from the Start menu, then open this page again.',
@@ -201,13 +212,14 @@
 
       function save() {
         var typed = new URL(page.querySelector('#smUrl').value.trim()), url = typed.origin + typed.pathname.replace(/\/+$/, ''), intros = page.querySelector('#smIntros').checked, card = page.querySelector('#smCard').checked,
-          credits = page.querySelector('#smCredits').checked, movies = page.querySelector('#smMovies').checked;
+          credits = page.querySelector('#smCredits').checked, movies = page.querySelector('#smMovies').checked, power = page.querySelector('#smPower').value;
         return ApiClient.getPluginConfiguration(id).then(function (c) {
           c.EngineUrl = url;
           c.Intros = intros;
           c.SkipCard = card;
           c.Credits = credits;
           c.Movies = movies;
+          c.Power = power;
           return ApiClient.updatePluginConfiguration(id, c);
         });
       }
@@ -238,6 +250,7 @@
           page.querySelector('#smCard').checked = c.SkipCard;
           page.querySelector('#smCredits').checked = c.Credits;
           page.querySelector('#smMovies').checked = c.Movies;
+          page.querySelector('#smPower').value = c.Power;
           lock(false);
         }, function () { say('bad', words.error); });
         showEngine();

@@ -13,14 +13,15 @@ use crate::io::{Blocks, Rank, UNREADABLE, lock};
 use crate::pick::{Picker, Ratio, rescale};
 use crate::picture::{Picture, Pictures, Shape, Window, waiting_colour};
 use crate::pool::{self, Hand, Order};
-use crate::sys::{reason, share, survive};
+use crate::power::{self, room};
+use crate::sys::{reason, survive};
 use crate::times::{Cues, Row, Times};
 use crate::walk::{Line, Walk};
 use std::collections::{HashMap, VecDeque};
 use std::ops::ControlFlow;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Which way the windows of this process went, for the measurements. So many pictures were decoded by the processor and by cards.
@@ -31,15 +32,21 @@ pub static DECODED: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 const MICRO: Ratio = (1, 1_000_000);
 /// So many places of one film are read at the same time.
 const READERS: usize = 3;
-/// Bytes of packets of one film in memory before its readers wait for the decoders.
-static LOAD: LazyLock<usize> = LazyLock::new(|| share(256, 128 << 20));
-/// Bytes of colour pictures in memory before those nobody has asked for yet are left out.
-static COLOUR: LazyLock<usize> = LazyLock::new(|| share(64, 320 << 20));
 /// More bytes than this nobody means with one window. The times of the file have a hole of a day or more, and ffmpeg fills it with a
 /// million copies of one picture: the first detectors waited for some minutes, and gave up.
 const ENDLESS: usize = 1 << 30;
 /// The shapes without colours.
 pub const GREY: u8 = Shape::Tiny.bit() | Shape::TinyBars.bit() | Shape::SmallBars.bit();
+
+/// Bytes of packets of one film in memory before its readers wait for the decoders.
+fn load() -> usize {
+    room(256, 128 << 20)
+}
+
+/// Bytes of colour pictures in memory before those nobody has asked for yet are left out.
+fn colour() -> usize {
+    room(64, 320 << 20)
+}
 
 /// What became of a question.
 pub enum Ask {
@@ -285,7 +292,7 @@ impl Film {
         let ask = Slow {
             start: None,
             length: Some(seconds * 1_000_000),
-            patience: Duration::from_secs(300),
+            patience: power::patience(Duration::from_secs(300)),
             filters: &filters,
             formats: SHAPE.formats(),
             every: true,
@@ -385,7 +392,7 @@ enum Rest {
 
 /// So long the first engine waited for ffmpeg.
 fn patience(window: Window) -> Duration {
-    window.length.map_or(Duration::from_secs(900), |l| Duration::from_secs(120) + 3 * Duration::from_micros(l.max(0) as u64))
+    power::patience(window.length.map_or(Duration::from_secs(900), |l| Duration::from_secs(120) + 3 * Duration::from_micros(l.max(0) as u64)))
 }
 
 fn is_endless(shape: Shape, pictures: usize) -> bool {
@@ -713,7 +720,7 @@ impl Inner {
     pub fn submit(self: &Arc<Self>, job: Job) {
         let weight = job.pieces.iter().map(|p| p.facts.size.max(0) as usize).sum();
         let mut state = lock(&self.state);
-        while state.load > *LOAD && !state.stop {
+        while state.load > load() && !state.stop {
             state = self.wait(state);
         }
         state.load += weight;
@@ -817,7 +824,7 @@ impl Inner {
                     Picture::Lost
                 } else if let Some(pixels) = own.take_if(|_| greys.is_proved(shape)) {
                     Picture::Grey(pixels)
-                } else if shape == Shape::Color && need.asked & shape.bit() == 0 && waiting_colour() > *COLOUR {
+                } else if shape == Shape::Color && need.asked & shape.bit() == 0 && waiting_colour() > colour() {
                     made.push(((pts, shape), None));
                     continue;
                 } else {

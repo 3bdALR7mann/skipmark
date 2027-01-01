@@ -2,7 +2,8 @@
 //!
 //! GET  /         -> small status page for people
 //! GET  /health   -> the same facts as JSON
-//! POST /analyze  {"path": "...", "force": false, "intros": true, "credits": true, "skip_card": false}  -> same JSON as `skipmark --json`
+//! POST /analyze  {"path": "...", "force": false, "intros": true, "credits": true, "skip_card": false, "power": "full"}
+//!                 -> same JSON as `skipmark --json`. power: "full", "medium" or "low"
 //! POST /known    [the same, once for every video]  -> {"known": [true, false], "near": [0, 2]}
 //!                 known: /analyze would answer at once. near: how long it would listen to the neighbours, 0 = not at all, 1 = they are on a
 //!                 solid state disk in this computer, 2 = long
@@ -22,6 +23,7 @@ use crate::letters::{stripped, whole_number};
 use crate::log::{say, tell_mistakes, to_file, warn};
 use crate::names::cut;
 use crate::paths::{expanded, is_video, name, same};
+use crate::power::Power;
 use crate::sys::{answer_first, leave, local_time, quoted, step_back, still_for};
 use std::collections::VecDeque;
 use std::fmt::Write;
@@ -219,7 +221,8 @@ impl Service {
         }
         let wanted = |name: &str| asked.get(name) != Some(&Value::Bool(false));
         let force = asked.get("force").is_some_and(Value::is_something);
-        let wish = Wish { force, intros: wanted("intros"), credits: wanted("credits"), refine: self.refine };
+        let power = Power::named(asked.get("power").and_then(Value::text));
+        let wish = Wish { force, intros: wanted("intros"), credits: wanted("credits"), refine: self.refine, power };
         if !(wish.intros || wish.credits) {
             return Err(error(400, "nothing asked for"));
         }

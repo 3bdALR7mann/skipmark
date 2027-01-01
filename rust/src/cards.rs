@@ -8,6 +8,7 @@ use crate::ffi::{Card, Decoder, Track, Trouble};
 use crate::film::{Piece, Tools};
 use crate::keeper::fallen;
 use crate::pool;
+use crate::power;
 use crate::sys::{go_first, share, survive};
 use crate::text::{Adapter, adapters};
 use std::sync::Arc;
@@ -78,6 +79,8 @@ impl Fit {
 /// A thread at a card, with what it has open there.
 pub struct Seat {
     pub card: usize,
+    /// Its place among so many at this card.
+    place: (usize, usize),
     adapter: Arc<Adapter>,
     device: Option<Card>,
     /// With the number of the film.
@@ -98,7 +101,7 @@ pub fn start() {
         };
         let adapter = Arc::new(adapter);
         for k in 0..seats {
-            let seat = Seat { card, adapter: adapter.clone(), device: None, decoder: None, tools: Tools::default(), tired };
+            let seat = Seat { card, place: (k, seats), adapter: adapter.clone(), device: None, decoder: None, tools: Tools::default(), tired };
             // Without the thread the processor does it all.
             _ = std::thread::Builder::new().name(format!("card {card}.{k}")).spawn(move || {
                 go_first();
@@ -120,7 +123,7 @@ impl Seat {
 
     /// Does it make sense to give it something?
     pub fn is_awake(&self) -> bool {
-        self.tired.is_none_or(|until| Instant::now() >= until)
+        self.place.0 < power::seats(self.place.1) && self.tired.is_none_or(|until| Instant::now() >= until)
     }
 
     pub fn open(&mut self) -> bool {

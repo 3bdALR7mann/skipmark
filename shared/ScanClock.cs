@@ -29,12 +29,13 @@ namespace SkipMark
             public double? Took;            // seconds; null: it failed or was held up, which says nothing about the others
 
             /// <summary>What takes longer was held up: an answer from memory by a disk that was asleep, for example, and any other one by a computer that was.</summary>
-            public double Most => New == false ? 1 : 30 * 60;
+            public double Most => New == false ? 1 : 2 * 60 * 60;
         }
 
         private readonly Video[] videos;
         private readonly Stopwatch watch = new Stopwatch();
         private Video? now;
+        private string? power;
         private int done;
         private bool blind;
 
@@ -64,14 +65,23 @@ namespace SkipMark
             lock (videos) videos[n].Gone = true;
         }
 
-        public void Begin(int n)
+        /// <summary>power: how much of the computer the engine gets from now on.</summary>
+        public void Begin(int n, string power)
         {
             lock (videos)
             {
+                if (power != this.power) Forget();
+                this.power = power;
                 now = videos[n];
                 if (now.Gone) (now.Gone, now.New) = (false, true);      // its file is there again, and the engine is not asked about it twice
                 watch.Restart();
             }
+        }
+
+        /// <summary>With more or less power everything takes another time than before.</summary>
+        private void Forget()
+        {
+            foreach (var v in videos) v.Took = null;
         }
 
         /// <summary>The video is finished. Without an answer it still counts, but its time does not.</summary>

@@ -29,6 +29,7 @@ pub mod picture;
 pub mod pixels;
 pub mod plex;
 pub mod pool;
+pub mod power;
 pub mod refine;
 pub mod server;
 pub mod sha1;

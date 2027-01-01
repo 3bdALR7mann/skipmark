@@ -9,7 +9,8 @@ use crate::io::lock;
 use crate::keeper::fallen;
 use crate::picture::{Picture, Shape, Sight};
 use crate::pixels::blob;
-use crate::sys::{cores, moved, survive};
+use crate::power::{pause, threads};
+use crate::sys::{moved, survive};
 use crate::text::{Adapter, On, Runtime, Session, adapters, prepare_thread};
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -320,8 +321,12 @@ fn serve(shared: &Shared, places: &Places) {
                 desk = lock(&shared.desk);
             }
         }
-        if std::mem::take(&mut desk.wanted) && finder.again.is_some_and(|t| Instant::now() >= t) {
-            (finder.way, place) = (None, None);
+        if std::mem::take(&mut desk.wanted) {
+            if finder.again.is_some_and(|t| Instant::now() >= t) {
+                (finder.way, place) = (None, None);
+            } else if finder.way.as_ref().is_some_and(|w| w.card.is_none() && *w != Way::processor()) {
+                (finder.way, place) = (Some(Way::processor()), None); // it may take more threads now, or fewer
+            }
         }
         let Some(now) = &mut place else {
             drop(desk);
@@ -367,7 +372,9 @@ fn serve(shared: &Shared, places: &Places) {
         if shots.is_empty() {
             continue;
         }
+        let begin = Instant::now();
         let mut got = survive(|| now.run(kind, &shots)).unwrap_or_else(|| Err(MISTAKE.into()));
+        let worked = begin.elapsed();
         moved();
         if let Err(e) = &got
             && now.way.card.is_some()
@@ -388,6 +395,9 @@ fn serve(shared: &Shared, places: &Places) {
                 batch.into_iter().zip(scores).for_each(|(o, s)| o.answer(Ok(s)));
             }
             Err(e) => batch.into_iter().for_each(|o| o.answer(Err(e.clone()))),
+        }
+        if now.way.card.is_some() {
+            std::thread::sleep(pause(worked));
         }
     }
 }
@@ -418,7 +428,7 @@ struct Way {
 
 impl Way {
     fn processor() -> Way {
-        Way { on: On::Processor(cores().min(16)), card: None }
+        Way { on: On::Processor(threads().min(16)), card: None }
     }
 
     /// The ways to use a card, the quicker one first. The built-in ones have given wrong answers with the parts of their driver.

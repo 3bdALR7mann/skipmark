@@ -7,6 +7,7 @@ use crate::log::{say, tell_mistakes, warn};
 use crate::model::{Model, Places};
 use crate::names::beside;
 use crate::paths::{is_video, join, name};
+use crate::power::Power;
 use crate::sys::{is_link, open_complaint};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -120,7 +121,7 @@ pub fn run() -> i32 {
         videos(&target, &mut files, &mut Vec::new());
         files.sort_unstable();
     }
-    let wish = Wish { force: line.has("--force"), intros: true, credits: true, refine: line.has("--refine") };
+    let wish = Wish { force: line.has("--force"), intros: true, credits: true, refine: line.has("--refine"), power: Power::Full };
     let engine = Engine::new(Cache::open(), model().0);
     let mut bad = false;
     for file in files {

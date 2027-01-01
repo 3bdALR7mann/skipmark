@@ -274,13 +274,22 @@ pub fn is_link(path: &Path) -> bool {
     return path.is_symlink();
 }
 
-/// Leaves the computer to the media server and the people in front of it: this work can wait, theirs cannot. What they do not use is
-/// used fully: Windows would move a program without a window to the slow cores.
+/// Leaves the computer to the media server and the people in front of it: this work can wait, theirs cannot.
 pub fn step_back() {
     #[cfg(windows)]
     win::step_back();
     #[cfg(unix)]
     unix::step_back();
+    ease(false);
+}
+
+/// yes: the work is done where it takes the least electricity and makes the least noise. Otherwise what nobody else needs is used fully:
+/// Windows would move a program without a window to the slow cores.
+pub fn ease(yes: bool) {
+    #[cfg(windows)]
+    win::ease(yes);
+    #[cfg(not(windows))]
+    let _ = yes;
 }
 
 /// For threads that only hand work to a device: they need little time, but when they have to wait for it the device has nothing to do.
@@ -600,14 +609,16 @@ pub mod win {
 
     pub fn step_back() {
         const BELOW_NORMAL: u32 = 0x4000;
+        // SAFETY: it only changes when this process gets its turn.
+        unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL) };
+    }
+
+    pub fn ease(yes: bool) {
         const POWER_THROTTLING: i32 = 4;
-        // The version, what is decided here (the speed), and that it is not to be held back.
-        let speed = [1u32, 1, 0];
-        // SAFETY: it only changes when this process gets its turn, and on which cores. The size is that of the numbers.
-        unsafe {
-            SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL);
-            SetProcessInformation(GetCurrentProcess(), POWER_THROTTLING, speed.as_ptr().cast(), size_of_val(&speed) as u32);
-        }
+        // The version, what is decided here (the speed), and whether it is to be held back.
+        let speed = [1, 1, u32::from(yes)];
+        // SAFETY: it only changes how fast this process works, and on which cores. The size is that of the numbers.
+        unsafe { SetProcessInformation(GetCurrentProcess(), POWER_THROTTLING, speed.as_ptr().cast(), size_of_val(&speed) as u32) };
     }
 
     pub fn go_first() {

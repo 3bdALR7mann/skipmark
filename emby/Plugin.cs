@@ -149,7 +149,16 @@ namespace SkipMark.Emby
             "شغّال = يفحص المواسم الجديدة (والأفلام إذا مفعّلة) تلقائيًا بعد دقيقتين من اكتمال الإضافة لما يكون حفظ العلامات شغّال. مطفي = يشتغل على الجدول بس.")]
         public bool ScanOnNewMedia { get; set; } = true;
 
-        public CaptionItem LinkCaption { get; set; }
+        public CaptionItem EngineCaption { get; set; }
+
+        [Browsable(false)]
+        public List<EditorSelectOption> Powers { get; set; }
+
+        [Title("Power", "القوة")]
+        [Help("How much of the computer the engine takes. Full = all that nothing else needs, and the scan is over soonest. Medium = about half, and the scan is a little slower. Low = about a quarter: the computer stays quiet, but the scan takes three to four times as long. The result is always the same. A change counts from the next video on.",
+            "كم ياخذ المحرك من الجهاز. القصوى = كل اللي ما يحتاجه غيره، والفحص يخلص أسرع. وسط = تقريبًا النص، والفحص أبطأ شوي. ضعيف = تقريبًا الربع والجهاز يتم هادي، بس الفحص ياخذ ثلاث أو أربع أضعاف الوقت. النتيجة نفسها بالثلاث. وإذا غيّرتها والفحص شغّال، تبدأ من الحلقة الجاية.")]
+        [SelectItemsSource(nameof(Powers))]
+        public string Power { get; set; } = "full";
 
         [Title("Engine address", "عنوان المحرك")]
         [Help("The engine is the SkipMark program that reads the videos. Change this only when Emby runs in Docker: http://host.docker.internal:8765",
@@ -222,7 +231,11 @@ namespace SkipMark.Emby
             o.Scan = new GenericItemList();     // see Counter.Greet
             o.FindCaption = new CaptionItem(Say.It("What to find", "وش يكتشف"));
             o.SaveCaption = new CaptionItem(Say.It("Saving", "الحفظ"));
-            o.LinkCaption = new CaptionItem(Say.It("Connection", "الاتصال"));
+            o.EngineCaption = new CaptionItem(Say.It("Engine", "المحرك"));
+            o.Powers = new List<EditorSelectOption>
+            {
+                Choice("full", Say.It("Full power", "القوة القصوى")), Choice("medium", Say.It("Medium", "وسط")), Choice("low", Say.It("Low", "ضعيف"))
+            };
             var all = SeriesPick.All(Host.Resolve<ILibraryManager>());
             var picked = SeriesPick.Find(all, o.OnlySeries);
             o.OnlySeries = picked != null ? SeriesPick.Key(picked) : (o.OnlySeries ?? "").Trim();
@@ -239,8 +252,8 @@ namespace SkipMark.Emby
             o.EngineUrl = o.Url();
             o.Engine = o.LastRun = null;
             o.Scan = null;
-            o.FindCaption = o.SaveCaption = o.LinkCaption = null;
-            o.SeriesList = null;
+            o.FindCaption = o.SaveCaption = o.EngineCaption = null;
+            o.SeriesList = o.Powers = null;
             return base.OnOptionsSaving(o);
         }
 
@@ -299,7 +312,7 @@ namespace SkipMark.Emby
                 var lines = new Dictionary<string, object> { [nameof(Options.Scan)] = Counter.Show() };
                 if (over) lines[nameof(Options.LastRun)] = LastRunState();
                 page.Object = lines;
-                page.DefaultObject = new Dictionary<string, object> { [nameof(Options.OnlySeries)] = "" };      // a list without any value would be emptied
+                page.DefaultObject = new Dictionary<string, object> { [nameof(Options.OnlySeries)] = "", [nameof(Options.Power)] = "" };      // a list without any value would be emptied
                 // Emby waits until every device has taken it, also before it starts again. One that is asleep takes nothing: it is cut off, and comes back later.
                 using (var enough = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
                     await Host.Resolve<ISessionManager>().SendMessageToAdminSessions("UIPageInfoChanged", new PageNews { Caption = Name, EditObjectContainer = page }, enough.Token).ConfigureAwait(false);
@@ -370,6 +383,7 @@ namespace SkipMark.Emby
         public bool intros { get; set; }
         public bool credits { get; set; }
         public bool skip_card { get; set; }
+        public string power { get; set; }
     }
 
     /// <summary>Which of the videos the engine would answer at once.</summary>
@@ -537,7 +551,7 @@ namespace SkipMark.Emby
 
     public static class EngineLink
     {
-        public static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromMinutes(30) };
+        public static readonly HttpClient Http = new HttpClient { Timeout = TimeSpan.FromHours(2) };      // for a small computer at low power: an engine that is stuck ends by itself
 
         /// <summary>The engine's own report, or null when nothing usable answers.</summary>
         public static async Task<Health> Check(string url, IJsonSerializer json, CancellationToken cancel, ILogger log = null)
@@ -758,7 +772,7 @@ namespace SkipMark.Emby
                 cancel.ThrowIfCancellationRequested();
                 progress.Report(100.0 * n / items.Count);
                 var item = items[n];
-                clock.Begin(n);
+                clock.Begin(n, Plugin.Instance.Current.Power);
                 try
                 {
                     run.videos++;
@@ -806,7 +820,7 @@ namespace SkipMark.Emby
             foreach (var n in again)
             {
                 cancel.ThrowIfCancellationRequested();
-                clock.Begin(n);
+                clock.Begin(n, Plugin.Instance.Current.Power);
                 try
                 {
                     await One(items[n], o, run, url, cancel).ConfigureAwait(false);
@@ -836,6 +850,7 @@ namespace SkipMark.Emby
                 return false;
             }
 
+            what.power = Plugin.Instance.Current.Power;       // the only choice that counts at once, and not from the next scan on
             var found = await Ask(url, what, cancel).ConfigureAwait(false);
             cancel.ThrowIfCancellationRequested();
             var intro = what.intros ? found.intro : null;

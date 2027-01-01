@@ -6,7 +6,8 @@ use crate::cards::{self, CARDS, Fit, Seat};
 use crate::crew;
 use crate::ffi::Decoder;
 use crate::io::lock;
-use crate::sys::{cores, share, survive};
+use crate::power::{self, room};
+use crate::sys::{cores, survive};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, Once, PoisonError};
@@ -117,9 +118,12 @@ const HELD: usize = 5;
 /// After this time without work the cards are given back.
 const IDLE: Duration = Duration::from_secs(15);
 
-/// Bytes for all decoders of the processor.
-static MEMORY: LazyLock<usize> = LazyLock::new(|| share(12, 2 << 30));
 static POOL: LazyLock<Pool> = LazyLock::new(|| Pool { queue: Mutex::default(), wake: Condvar::new(), wake_cards: Condvar::new(), size: cores() });
+
+/// Bytes for all decoders of the processor.
+fn memory() -> usize {
+    room(12, 2 << 30)
+}
 
 /// Starts the threads, unless they are there. It is good to have them before somebody waits for them.
 pub fn prepare() {
@@ -191,11 +195,14 @@ impl Queue {
         task.order.fit.as_ref().is_some_and(|fit| fit.is_helped(&self.open))
     }
 
-    /// The next task for the processor that there is memory for. One can always run.
+    /// The next task for the processor that there is memory for. One can always run. size: so many threads may work at once.
     ///
     /// Where cards help it does fewer tasks at once with more threads each: then it is as fast with one as a card, and nobody has to wait
     /// for the last task because a single thread has it.
     fn take(&mut self, size: usize, memory: usize) -> Option<Turn> {
+        if self.running >= size {
+            return None;
+        }
         let all = self.running + self.tasks.len();
         let fits = |(name, task): (&Name, &Task)| {
             let is_helped = self.is_helped(task);
@@ -256,7 +263,7 @@ impl Pool {
     fn serve(&self) {
         let mut queue = lock(&self.queue);
         loop {
-            let Some(turn) = queue.take(self.size, *MEMORY) else {
+            let Some(turn) = queue.take(power::threads(), memory()) else {
                 queue = self.wake.wait(queue).unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
@@ -269,7 +276,7 @@ impl Pool {
             }
             let left = decoder.map(|decoder| Idle { owner, threads, need, decoder });
             queue = lock(&self.queue);
-            let gone = queue.done(left, need, beside, *MEMORY);
+            let gone = queue.done(left, need, beside, memory());
             // This thread takes the next task. When this one was heavy there may be room for more than that.
             if queue.tasks.len() > 1 {
                 self.wake.notify_one();
@@ -288,7 +295,8 @@ impl Pool {
             let Some(name) = queue.find_for(&seat).filter(|_| seat.is_awake()) else {
                 let (back, waited) = self.wake_cards.wait_timeout(queue, IDLE).unwrap_or_else(PoisonError::into_inner);
                 queue = back;
-                if waited.timed_out() && seat.is_open() && queue.find_for(&seat).is_none() {
+                // Its work is over, or it may not work any more.
+                if seat.is_open() && (!seat.is_awake() || waited.timed_out() && queue.find_for(&seat).is_none()) {
                     queue.open[seat.card] -= 1;
                     drop(queue);
                     seat.close();
@@ -336,8 +344,19 @@ mod tests {
         let mut queue = Queue::default();
         [(false, 1), (false, 2), (true, 6), (false, 4), (false, 5)].into_iter().for_each(|(urgent, n)| put(&mut queue, urgent, n, Some(30)));
         queue.hurry(2);
-        let order: Vec<usize> = std::iter::from_fn(|| queue.take(1, ROOM)).map(|t| t.task.order.picture).collect();
+        let order: Vec<usize> = std::iter::from_fn(|| queue.take(24, ROOM)).map(|t| t.task.order.picture).collect();
         assert_eq!(order, [2, 6, 5, 1, 4]);
+    }
+
+    #[test]
+    fn no_more_at_once_than_wanted() {
+        let mut queue = Queue::default();
+        (0..9).for_each(|_| put(&mut queue, false, 1, Some(30)));
+        let take = |queue: &mut Queue, size| std::iter::from_fn(|| queue.take(size, ROOM)).count();
+        assert_eq!(take(&mut queue, 3), 3);
+        queue.done(None, 7, 0, ROOM);
+        assert_eq!((take(&mut queue, 3), take(&mut queue, 6)), (1, 3));
+        assert_eq!((take(&mut queue, 2), queue.tasks.len()), (0, 2));
     }
 
     #[test]
