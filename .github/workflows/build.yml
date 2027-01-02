@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  VERSION: 0.7.0
+  VERSION: 0.7.1
 jobs:
   engine:
     runs-on: ubuntu-latest

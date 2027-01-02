@@ -34,7 +34,7 @@ cargo build --release --manifest-path rust/Cargo.toml
 dotnet build emby -c Release -o out/emby
 dotnet build jellyfin -c Release -o out/jellyfin
 mkdir -p out/plugins && cp out/emby/SkipMark.Emby.dll out/jellyfin/SkipMark.Jellyfin.dll out/plugins/
-python installer/build.py --version 0.7.0 --plugins out/plugins   # Windows only, both DLLs in out/plugins
+python installer/build.py --version 0.7.1 --plugins out/plugins   # Windows only, both DLLs in out/plugins
 python tests/make_demo.py demo          # the invented season used in the pictures
 ```
 
