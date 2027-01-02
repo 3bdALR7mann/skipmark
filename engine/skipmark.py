@@ -31,7 +31,8 @@ VIDEO = {".mkv", ".mp4", ".m4v", ".avi", ".mov", ".ts", ".m2ts", ".webm", ".wmv"
 EPISODE = re.compile(r"[Ss](\d{1,2})[ ._-]*[Ee](\d{1,4})(?!\d)|(?<!\d)(\d{1,2})x(\d{2,4})(?!\d)")
 # "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
 # Resolutions (1080p/720p/1080i) and separated years (WALL-E.2008, Episode.2023) are excluded.
-EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|الحلقة|حلقة)([ ._-]*)(\d{1,4})(?!\d|[pi](?:[^a-zA-Z]|$))", re.IGNORECASE)
+# The Arabic word is often written with a plain "ه" at its end.
+EPISODE_ONLY = re.compile(r"(?<![^\W\d_])(?:episode|ep|e|(?:ال)?حلق[ةه])([ ._-]*)(\d{1,4})(?!\d|[pi](?:[^a-zA-Z]|$))", re.IGNORECASE)
 SEASON_DIR = re.compile(r"(?<![^\W\d_])(?:season|s|الموسم|موسم)[ ._-]*(\d{1,2})$", re.IGNORECASE)
 NEIGHBOURS = 7
 RESOLUTION = re.compile(r"\d{3,4}[pi]|[48]k")

@@ -86,10 +86,11 @@ impl Letters {
 
     /// "E01", "Ep 01", "Episode 1": no season in the name, so it comes from the folder ("Season 01", "S1").
     /// Resolutions (1080p/720p/1080i) and separated years (WALL-E.2008, Episode.2023) are excluded.
+    /// The Arabic word is often written with a plain "ه" at its end.
     fn episode_only(&self) -> Option<(usize, u32)> {
         let mut k = 0;
         while k < self.0.len() {
-            let found = self.word(k, &["episode", "ep", "e", "الحلقة", "حلقة"]).and_then(|end| {
+            let found = self.word(k, &["episode", "ep", "e", "الحلقة", "حلقة", "الحلقه", "حلقه"]).and_then(|end| {
                 let begin = self.gaps(end);
                 let (n, end) = self.number(begin, 1, 4)?;
                 Some((n, self.at(begin - 1).is_some_and(is_gap), end))
@@ -382,6 +383,8 @@ mod tests {
             ("Show S123E01.mkv", Some((0, 1))),
             ("Season 02/Ep 05.mkv", Some((2, 5))),
             ("الموسم 3/الحلقة ٠٧.mkv", Some((3, 7))),
+            ("الموسم 3/الحلقه ٠٧.mkv", Some((3, 7))),
+            ("مسلسل حلقه 12.mkv", Some((0, 12))),
             ("WALL-E.2008.mkv", None),
             ("Movie.E1080p.mkv", None),
             ("Tape 5.mkv", None),
@@ -395,6 +398,7 @@ mod tests {
     fn titles_of_shows() {
         assert_eq!(show_title("The.Show_(2010).S01E01.mkv"), "the show 2010");
         assert_eq!(show_title("مسلسل رُكن الحلقة 3.mkv"), "مسلسل ر كن");
+        assert_eq!(show_title("مسلسل رُكن الحلقه 3.mkv"), "مسلسل ر كن");
         assert_eq!(plain_title("the show 2010 1080p"), ("the show".into(), Some(2010)));
         assert_eq!(plain_title("1923"), ("1923".into(), None));
         assert_eq!(plain_title("show 1999 2001"), ("show 1999".into(), Some(2001)));

@@ -52,6 +52,7 @@ class Names(unittest.TestCase):
     def test_numbers(self):
         for path, want in {"/x/Show.S02E07.mkv": (2, 7), "/x/Show 3x04.mkv": (3, 4), "/x/Season 01/Ep09.mkv": (1, 9),
                            "/x/Season 02/ALIKHTIYAR E28-Rip[1080p].mkv": (2, 28), "/x/الموسم 3/الحلقة 5.mkv": (3, 5),
+                           "/x/الموسم 3/الحلقه 5.mkv": (3, 5), "/x/مسلسل حلقه 12.mkv": (0, 12),
                            "/x/One.Piece.S01E1050.mkv": (1, 1050), "/x/One.Piece.S01E1051.mkv": (1, 1051),
                            "/x/One.Piece.E1050.mkv": (0, 1050), "/x/One.Piece.Ep.1050.mkv": (0, 1050),
                            "/x/Show E 12.mkv": (0, 12), "/x/Show 1x1050.mkv": (1, 1050),
@@ -102,6 +103,7 @@ class Names(unittest.TestCase):
         self.assertEqual(near("E01.mkv", "E02.mkv", "Show E03.mkv"), ["E02.mkv", "Show E03.mkv"])
         self.assertEqual(near("مسلسل الحلقة 1.mkv", "مسلسل الحلقة 2.mkv", "مسلسل آخر الحلقة 3.mkv", "مسلسل الحلقة 4.mkv"),
                          ["مسلسل الحلقة 2.mkv", "مسلسل الحلقة 4.mkv"])
+        self.assertEqual(near("مسلسل الحلقه 1.mkv", "مسلسل الحلقة 2.mkv", "مسلسل حلقه 3.mkv"), ["مسلسل الحلقة 2.mkv", "مسلسل حلقه 3.mkv"])   # two spellings
 
 
 class ShowsOfSeveralYears(unittest.TestCase):
