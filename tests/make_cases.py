@@ -2,6 +2,9 @@
 
 Usage: python make_cases.py <plain demo> <quote demo> <output folder>      (the demos come from make_demo.py, the second one with --quote)
 Writes <output>/media (the files, handed to `rust-anything app record --fresh`) and <output>/cli.jsonl. <output> is tests/cases.
+
+The recorded answers are those of the first engine. To ask the new one the same 68 questions, with https://github.com/erkamyaman/rust-anything:
+    rust-anything app replay . --build rust/target/release/skipmark.exe
 """
 import json
 import os

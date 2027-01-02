@@ -6,6 +6,8 @@ hooks/* text eol=lf
 # recorded answers are compared byte by byte
 rust/app-cases/** -text
 *.png binary
+*.webp binary
+*.avif binary
 *.bmp binary
 *.ico binary
 *.mkv binary
